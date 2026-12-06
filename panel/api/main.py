@@ -23,6 +23,7 @@ from config import settings
 from db import init_db, close_db
 from db.migrations import run_migrations
 from routers import auth, resources, telemetry, logs, jobs, alerts, network, devices, admin_console, terminal, system, files, iot, archive, backup, sse, audit, manifests, notifications, projects
+from desktop_login import desktop_login
 from services.agent_client import agent_client
 from services.alert_manager import alert_manager
 from services.telemetry_collector import telemetry_collector
@@ -116,7 +117,11 @@ async def lifespan(app: FastAPI):
     await notification_service.start()
     await audit_chain_service.start()
 
-    yield
+    await desktop_login.start()
+    try:
+        yield
+    finally:
+        await desktop_login.stop()
 
     # Shutdown
     logger.info("Shutting down Pi Control Panel API")

@@ -265,7 +265,7 @@ services:
 | Max backup size | 1 GB |
 | Max concurrent backups | 1 |
 | Backup timeout | 30 minutes |
-| Backup file retention | 90 days local and Google Drive |
+| Backup file retention | 30 days local, 90 days Google Drive |
 | Backup encryption | AES-256-GCM |
 
 Google Drive backups use the `drive.file` scope and store only encrypted `pi-control_backup_*.tar.gz.enc` archives in the configured Drive folder. Plain SQLite databases and export files are never uploaded. The OAuth client file, OAuth token, and backup encryption key are stored under `/etc/pi-control` with `0600` file permissions. Administrators can upload the OAuth client, start or disconnect authorization, trigger encrypted backups, list Drive backup files, and delete Pi Control backup files from Drive.

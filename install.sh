@@ -202,7 +202,7 @@ install_dependencies() {
     info "Installing Python, curl, rsync, SQLite and base packages"
     run_cmd apt-get install -y \
         python3 python3-pip python3-venv python3-dev \
-        curl rsync sqlite3 gnupg ca-certificates unattended-upgrades mosquitto mosquitto-clients \
+        git openssh-client curl rsync sqlite3 gnupg ca-certificates unattended-upgrades mosquitto mosquitto-clients \
         debian-keyring debian-archive-keyring apt-transport-https \
         util-linux dosfstools exfatprogs e2fsprogs udisks2
 
@@ -403,6 +403,9 @@ Environment=DATABASE_PATH=/var/lib/pi-control/control.db
 Environment=TELEMETRY_DB_PATH=/var/lib/pi-control/telemetry.db
 Environment=AGENT_SOCKET=/run/pi-agent/agent.sock
 Environment=JWT_SECRET_FILE=/etc/pi-control/jwt_secret
+RuntimeDirectory=pi-control
+RuntimeDirectoryMode=0700
+Environment=PI_DESKTOP_LOGIN=1
 Environment=API_DEBUG=false
 EnvironmentFile=-$SERVICE_ENV_FILE
 ExecStart=/opt/pi-control/current/venv/bin/uvicorn main:app --host 127.0.0.1 --port 8080
@@ -421,6 +424,7 @@ PrivateTmp=true
 WantedBy=multi-user.target
 EOF
 
+    install -Dm644 "$CURRENT_LINK/scripts/pi-control.desktop" /usr/local/share/applications/pi-control.desktop
     success "Systemd service created."
 
     cat > /etc/systemd/system/pi-agent.service <<EOF
@@ -443,6 +447,7 @@ RuntimeDirectory=pi-agent
 RuntimeDirectoryMode=0755
 Environment=PYTHONUNBUFFERED=1
 EnvironmentFile=-$SERVICE_ENV_FILE
+Environment=PI_STORAGE_USER=$INSTALL_USER
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER
 AmbientCapabilities=CAP_NET_ADMIN CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER
 StandardOutput=journal

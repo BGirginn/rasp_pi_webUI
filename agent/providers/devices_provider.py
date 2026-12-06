@@ -22,7 +22,7 @@ from typing import Dict, List, Optional
 import structlog
 from storage import (
     StorageSafetyError,
-    discover_usb_storage,
+    discover_block_devices,
     get_safe_usb_device,
     mount_volume,
     power_off_device,
@@ -154,11 +154,9 @@ class DevicesProvider(BaseProvider):
         resources = []
         usb_path = Path("/sys/bus/usb/devices")
         
-        if not usb_path.exists():
-            return resources
 
         try:
-            storage_devices = await asyncio.to_thread(discover_usb_storage)
+            storage_devices = await asyncio.to_thread(discover_block_devices)
         except Exception as exc:
             logger.warning("USB block discovery failed", error=str(exc))
             storage_devices = []
@@ -168,7 +166,7 @@ class DevicesProvider(BaseProvider):
             if device.get("id")
         }
         
-        for device_dir in usb_path.iterdir():
+        for device_dir in usb_path.iterdir() if usb_path.exists() else []:
             # Skip interfaces (e.g., 1-1:1.0)
             if ":" in device_dir.name:
                 continue
@@ -219,9 +217,10 @@ class DevicesProvider(BaseProvider):
                 )
                 if storage:
                     capabilities = ["storage", "read"]
-                    if not storage.get("read_only"):
+                    if not storage.get("read_only") and not storage.get("system"):
                         capabilities.append("write")
-                    capabilities.extend(["mount", "unmount", "eject"])
+                    if storage.get("removable") and not storage.get("system"):
+                        capabilities.extend(["mount", "unmount", "eject"])
 
                 serial_file = device_dir / "serial"
                 serial = serial_file.read_text().strip() if serial_file.exists() else None
@@ -252,6 +251,17 @@ class DevicesProvider(BaseProvider):
             except Exception as e:
                 logger.debug("Failed to read USB device", path=str(device_dir), error=str(e))
         
+        represented = {r.metadata["storage"]["id"] for r in resources if r.metadata.get("storage")}
+        for disk in storage_devices:
+            if disk["id"] in represented:
+                continue
+            resources.append(Resource(
+                id=f"disk-{disk['id']}", name=disk.get("model") or disk["id"],
+                type="storage", provider=self.name, resource_class=ResourceClass.DEVICE,
+                state=ResourceState.ONLINE, capabilities=["storage", "read"],
+                last_seen=datetime.now(timezone.utc),
+                metadata={"is_storage": True, "storage": disk},
+            ))
         return resources
     
     async def _is_usb_storage(self, device_dir: Path) -> bool:
@@ -600,7 +610,7 @@ class DevicesProvider(BaseProvider):
                 device = await asyncio.to_thread(
                     get_safe_usb_device,
                     storage.get("device_path", ""),
-                    storage.get("fingerprint", ""),
+                    params.get("expected_fingerprint") or storage.get("fingerprint", ""),
                 )
                 if action == "mount":
                     volume = resolve_volume(device, params.get("volume_id"))

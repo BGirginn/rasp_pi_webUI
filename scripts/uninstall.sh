@@ -209,6 +209,7 @@ remove_systemd_services() {
 }
 
 remove_application() {
+    rm -f /usr/local/share/applications/pi-control.desktop
     echo ""
     echo -e "${CYAN}▶ Removing application files${NC}"
     

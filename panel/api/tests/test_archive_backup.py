@@ -94,7 +94,7 @@ def admin_client():
     settings.database_path = str(CONTROL_DB)
     settings.telemetry_db_path = str(TELEMETRY_DB)
     settings.backup_local_dir = str(BACKUP_DIR)
-    settings.backup_retention_days = 90
+    settings.backup_retention_days = 30
     settings.backup_encryption_key_file = str(CREDENTIALS_DIR / "backup_encryption.key")
     settings.backup_gdrive_client_file = str(CREDENTIALS_DIR / "gdrive_oauth_client.json")
     settings.backup_gdrive_token_file = str(CREDENTIALS_DIR / "gdrive_token.json")
@@ -223,14 +223,16 @@ def test_encrypted_backup_contains_db_snapshots_and_manifest(admin_client):
     telemetry_conn.close()
 
 
-def test_backup_file_retention_deletes_older_than_90_days(admin_client):
+def test_backup_file_retention_deletes_older_than_30_days(admin_client):
     from services.gdrive_backup import backup_service
 
     old_file = BACKUP_DIR / "pi-control_backup_2026-01-01_000000.tar.gz.enc"
     fresh_file = BACKUP_DIR / "pi-control_backup_2026-05-01_000000.tar.gz.enc"
     old_file.write_bytes(b"old")
     fresh_file.write_bytes(b"fresh")
-    old_ts = time.time() - (91 * 24 * 3600)
+    old_ts = time.time() - (31 * 24 * 3600)
+    fresh_ts = time.time() - (29 * 24 * 3600)
+    os.utime(fresh_file, (fresh_ts, fresh_ts))
     os.utime(old_file, (old_ts, old_ts))
 
     import asyncio
@@ -240,3 +242,26 @@ def test_backup_file_retention_deletes_older_than_90_days(admin_client):
     assert old_file.name in result["local_deleted"]
     assert not old_file.exists()
     assert fresh_file.exists()
+
+
+@pytest.mark.asyncio
+async def test_local_retention_still_runs_when_telemetry_export_raises(admin_client, monkeypatch):
+    from config import settings
+    from services.gdrive_backup import backup_service
+
+    monkeypatch.setattr(settings, "backup_daily_export_enabled", True)
+    monkeypatch.setattr(settings, "backup_retention_days", 30)
+    await backup_service._ensure_ready()
+    old_file = BACKUP_DIR / "daily_2026-01-01_telemetry.json"
+    old_file.write_text("{}")
+    expired = time.time() - 31 * 24 * 3600
+    os.utime(old_file, (expired, expired))
+
+    async def fail_export():
+        raise sqlite3.DatabaseError("database disk image is malformed")
+
+    monkeypatch.setattr(backup_service, "export_pending_daily_data", fail_export)
+    result = await backup_service.run_maintenance_cycle()
+    assert result["status"] == "failed"
+    assert result["backup_file_retention"]["local_deleted"] == [old_file.name]
+    assert not old_file.exists()

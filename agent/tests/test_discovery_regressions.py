@@ -222,3 +222,52 @@ async def test_network_restart_reports_reconnect_failure(monkeypatch):
 
     assert result.success is False
     assert "reconnect failed" in result.message
+
+
+def test_inventory_protects_boot_disks_and_reports_usb(monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    import storage
+
+    def disk(name, transport, mounts):
+        return {
+            "name": name, "kname": name, "path": f"/dev/{name}", "type": "disk",
+            "tran": transport, "rm": transport == "usb", "size": 100,
+            "children": [{"name": name + "1", "type": "part", "mountpoints": mounts}],
+        }
+
+    blockdevices = [
+        disk("mmcblk0", None, ["/boot/firmware"]),
+        disk("sda", "usb", ["/"]),
+        disk("sdb", "usb", ["/media/data"]),
+        disk("sdc", "usb", []),
+    ]
+    monkeypatch.setattr(storage, "_run", lambda *_args, **_kwargs: SimpleNamespace(
+        returncode=0, stdout=json.dumps({"blockdevices": blockdevices}), stderr="",
+    ))
+    devices = storage.discover_block_devices()
+    assert [item["system"] for item in devices] == [True, True, False, False]
+    assert devices[0]["transport"] == "mmc"
+    with pytest.raises(storage.StorageSafetyError, match="System boot/root disk"):
+        storage.get_safe_usb_device("/dev/sda", devices[1]["fingerprint"])
+
+
+def test_panel_mount_uses_install_user(monkeypatch):
+    from types import SimpleNamespace
+
+    import storage
+
+    commands = []
+    monkeypatch.setenv("PI_STORAGE_USER", "pi")
+
+    def run(argv, timeout):
+        commands.append(argv)
+        return SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr(storage, "_run", run)
+    monkeypatch.setattr(storage, "discover_block_devices", lambda: [
+        {"partitions": [{"path": "/dev/sdb1", "mount_points": ["/media/pi/USB"]}]},
+    ])
+    assert storage.mount_volume("/dev/sdb1", read_only=True) == "/media/pi/USB"
+    assert commands[0][-9:] == ["Mount", "a{sv}", "2", "as-user", "s", "pi", "options", "s", "ro"]

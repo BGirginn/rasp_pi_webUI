@@ -81,6 +81,25 @@ describe('daily operations workspace', () => {
             })
         );
     });
+    it('opens the selected USB and returns to This Pi when its mount identity expires', async () => {
+        const path = '/media/pi/backup';
+        const initialLocation = { path, fingerprint: 'disk-identity', uuid: 'volume-uuid' };
+        api.get.mockImplementation(async (route) => {
+            if (route === '/files/roots') return { data: {
+                roots: [path],
+                locations: [{ ...initialLocation, kind: 'volume', label: 'Backup', identity: 'current-mount' }],
+            } };
+            throw { response: { status: 409, data: { detail: 'Volume changed or disconnected' } } };
+        });
+        render(<FilesPage initialLocation={initialLocation} />);
+        expect(await screen.findByRole('alert')).toHaveTextContent('Volume changed or disconnected');
+        expect(api.get).toHaveBeenCalledWith(
+            '/files/list?path=%2Fmedia%2Fpi%2Fbackup&identity=current-mount',
+            { cache: false },
+        );
+        expect(screen.getByLabelText('This Pi locations')).toBeInTheDocument();
+    });
+
     it('shows setup when there are no allowed roots and never requests the filesystem root', async () => {
         api.get.mockResolvedValue({ data: { roots: [] } });
         render(<FilesPage />);

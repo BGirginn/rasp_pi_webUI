@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect } from 'react'
+import { createContext, useContext, useState, useEffect, useRef } from 'react'
 import { api } from '../services/api'
 
 const AuthContext = createContext(null)
@@ -8,13 +8,25 @@ export function AuthProvider({ children }) {
     const [loading, setLoading] = useState(true)
     const [error, setError] = useState(null)
 
+    const initialized = useRef(false)
+
     // Check for existing session on mount
     useEffect(() => {
+        if (initialized.current) return
+        initialized.current = true
         checkAuth()
     }, [])
 
     async function checkAuth() {
         try {
+            if (window.location.origin === 'http://127.0.0.1:8080' && window.location.hash.startsWith('#desktop-ticket=')) {
+                const ticket = window.location.hash.slice('#desktop-ticket='.length)
+                window.history.replaceState(null, '', window.location.pathname + window.location.search)
+                const response = await api.post('/auth/desktop', { ticket })
+                localStorage.setItem('access_token', response.data.access_token)
+                setUser(response.data.user)
+                return
+            }
             const token = localStorage.getItem('access_token')
             if (!token) {
                 setLoading(false)

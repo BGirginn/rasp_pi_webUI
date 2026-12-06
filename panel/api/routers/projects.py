@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from db import get_control_db
 from services.project_service import allowed_parents, ensure_within, project_service
 from .auth import get_current_user, require_role
+from .project_git import router as git_router
 
 
 router = APIRouter()
@@ -115,3 +116,6 @@ async def restore_snapshot(
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+router.include_router(git_router)

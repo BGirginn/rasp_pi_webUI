@@ -19,6 +19,7 @@ import pyotp
 
 from config import settings
 from db import get_control_db
+from desktop_login import desktop_login
 from services.audit_chain import row_dict
 from time_utils import utc_now
 
@@ -279,6 +280,32 @@ async def login(request: LoginRequest, response: Response, req: Request):
             await _record_failed_login(db, user_id, failed_login_count, "Invalid TOTP code", req)
             raise HTTPException(status_code=401, detail="Invalid TOTP code")
     
+    return await _create_session(db, user_id, username, role, totp_secret, req, response, "login")
+
+
+class DesktopTicket(BaseModel):
+    ticket: str
+
+
+@router.post("/desktop", response_model=LoginResponse)
+async def desktop_session(request: DesktopTicket, response: Response, req: Request):
+    if not desktop_login.redeem(req, request.ticket):
+        raise HTTPException(status_code=403, detail="Desktop login unavailable or ticket expired")
+    db = await get_control_db()
+    cursor = await db.execute(
+        "SELECT id, username, role, totp_secret, locked_until FROM users WHERE username='admin'"
+    )
+    row = await cursor.fetchone()
+    if not row:
+        raise HTTPException(status_code=403, detail="Desktop account unavailable")
+    user_id, username, role, totp_secret, locked_until = row
+    locked = _parse_datetime(locked_until)
+    if locked and utc_now() < locked:
+        raise HTTPException(status_code=423, detail="Account temporarily locked")
+    return await _create_session(db, user_id, username, role, totp_secret, req, response, "desktop_login")
+
+
+async def _create_session(db, user_id, username, role, totp_secret, req, response, action):
     # Create tokens
     access_token = create_access_token({"sub": str(user_id), "role": role})
     refresh_token = create_refresh_token()
@@ -316,7 +343,7 @@ async def login(request: LoginRequest, response: Response, req: Request):
     # Audit log
     await db.execute(
         "INSERT INTO audit_log (user_id, action, details, ip_address) VALUES (?, ?, ?, ?)",
-        (user_id, "login", None, req.client.host if req.client else None)
+        (user_id, action, None, req.client.host if req.client else None)
     )
     await db.commit()
     

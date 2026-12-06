@@ -410,7 +410,9 @@ class ProviderManager:
         metadata = resource.metadata or {}
         payload["storage"] = metadata.get("storage")
         if metadata.get("is_storage") and metadata.get("storage"):
-            payload["allowed_actions"] = ["mount", "unmount", "eject"]
+            disk = metadata["storage"]
+            manageable = not disk.get("system") and disk.get("transport", "usb") == "usb" and disk.get("removable", True)
+            payload["allowed_actions"] = ["mount", "unmount", "eject"] if manageable else []
         elif resource.type == "esp":
             payload["allowed_actions"] = ["command"]
         else:

@@ -14,7 +14,7 @@ const formatBytes = (value) => {
   return `${(bytes / (1024 ** index)).toFixed(index > 2 ? 1 : 0)} ${units[index]}`;
 };
 
-export function DevicesPage() {
+export function DevicesPage({ onOpenFiles }) {
   const [devices, setDevices] = useState([]);
   const [gpioPins, setGpioPins] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -161,7 +161,7 @@ export function DevicesPage() {
     setUsbBusy(key);
     setUsbNotice(null);
     try {
-      const response = await api.post(`/devices/usb/${device.id}/${action}`, body);
+      const response = await api.post(`/devices/usb/${device.id}/${action}`, { ...body, expected_fingerprint: device.storage?.fingerprint });
       const job = response.data;
       setUsbNotice({
         type: 'success',
@@ -394,7 +394,7 @@ export function DevicesPage() {
                             ? 'bg-amber-500/15 text-amber-500'
                             : 'bg-emerald-500/15 text-emerald-500'
                         }`}>
-                          {storage.read_only ? 'READ ONLY' : 'READ / WRITE'}
+                          {storage.system ? 'SYSTEM DISK' : storage.read_only ? 'READ ONLY' : 'READ / WRITE'}
                         </span>
                       </div>
 
@@ -434,6 +434,12 @@ export function DevicesPage() {
                               {volume.mount_points?.[0] && (
                                 <div className="mt-2 text-[10px] font-mono text-gray-500 break-all">{volume.mount_points[0]}</div>
                               )}
+                              {isOperator && volume.mounted && !storage.system && volume.mount_points?.some((path) => /^\/(mnt|media|run\/media)\//.test(path)) && (
+                                <button type="button" className="control-button" onClick={() => onOpenFiles?.({
+                                  path: volume.mount_points.find((path) => /^\/(mnt|media|run\/media)\//.test(path)),
+                                  fingerprint: storage.fingerprint, uuid: volume.uuid,
+                                })}>Open in Files</button>
+                              )}
                               {isOperator && !volume.mounted && allowed.has('mount') && volume.filesystem && (
                                 <button
                                   type="button"
@@ -449,7 +455,7 @@ export function DevicesPage() {
                         })}
                       </div>
 
-                      {isOperator && (
+                      {isOperator && !storage.system && storage.removable && storage.transport === 'usb' && (
                         <div className="grid grid-cols-2 gap-2 mt-4">
                           {storage.mounted && allowed.has('unmount') && (
                             <button type="button" disabled={Boolean(usbBusy)} onClick={() => runUsbAction(device, 'unmount')} className="px-3 py-2 rounded-lg text-xs border border-amber-500/30 text-amber-500 hover:bg-amber-500/10 disabled:opacity-50">

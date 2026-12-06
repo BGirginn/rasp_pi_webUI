@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-    ArrowUp,
+    ArrowUp, ArrowLeft, ArrowRight,
     CheckCircle2,
     ChevronRight,
     Copy,
@@ -27,7 +27,7 @@ const messageFor = (error) =>
 const within = (path, root) => path === root || path.startsWith(`${root}/`);
 const join = (parent, name) => `${parent.replace(/\/$/, '')}/${name}`;
 
-export default function FilesPage() {
+export default function FilesPage({ initialLocation }) {
     const { isAdmin, isOperator } = useAuth();
     const [roots, setRoots] = useState([]);
     const [currentPath, setCurrentPath] = useState('');
@@ -49,7 +49,28 @@ export default function FilesPage() {
     const rootRequestId = useRef(0);
     const uploadInput = useRef(null);
 
-    const loadFiles = useCallback(async (path) => {
+    const [disks, setDisks] = useState([]);
+    const [locations, setLocations] = useState([]);
+    const locationRef = useRef([]);
+    const history = useRef({ paths: [''], index: 0 });
+    const [context, setContext] = useState(null);
+    const [picker, setPicker] = useState(null);
+    const pickerRequest = useRef(0);
+    const locationFor = (path) => locationRef.current.filter((item) => within(path, item.path))
+        .sort((a, b) => b.path.length - a.path.length)[0];
+    const identityQuery = (path) => {
+        const id = locationFor(path)?.identity;
+        return id ? '&identity=' + encodeURIComponent(id) : '';
+    };
+
+    const loadFiles = useCallback(async (path, remember = true) => {
+        if (remember && path !== pathRef.current) {
+            const h = history.current;
+            h.paths.splice(h.index + 1, Infinity, path);
+            h.index++;
+        }
+        setContext(null);
+        setForm(null);
         const request = ++requestId.current;
         if (pathRef.current !== path) {
             setFiles([]);
@@ -60,34 +81,68 @@ export default function FilesPage() {
         setSelected(null);
         setLoading(true);
         setError('');
+        if (!path) {
+            setLoading(false);
+            setFiles([]);
+            return;
+        }
         try {
-            const response = await api.get(`/files/list?path=${encodeURIComponent(path)}`, { cache: false });
+            const response = await api.get(`/files/list?path=${encodeURIComponent(path)}${identityQuery(path)}`, { cache: false });
             if (!Array.isArray(response.data)) throw new Error('Unexpected directory response');
             if (request === requestId.current) setFiles(response.data);
         } catch (failure) {
-            if (request === requestId.current) setError(messageFor(failure));
+            if (request === requestId.current) {
+                if (failure.response?.status === 409) {
+                    history.current = { paths: [''], index: 0 };
+                    pathRef.current = '';
+                    setCurrentPath('');
+                }
+                setError(messageFor(failure));
+            }
         } finally {
             if (request === requestId.current) setLoading(false);
         }
     }, []);
 
     const loadRoots = useCallback(
-        async (preferred) => {
+        async (preferred, background = false) => {
             const request = ++rootRequestId.current;
             try {
                 const response = await api.get('/files/roots', { cache: false });
                 if (request !== rootRequestId.current) return;
                 const available = response.data.roots || [];
+                const details = response.data.locations || [];
+                const activeVolume = locationFor(pathRef.current);
+                const disconnected = activeVolume?.identity && !response.data.storage_error &&
+                    !details.some(item => item.identity === activeVolume.identity);
+                if (background && response.data.storage_error) return;
+                locationRef.current = details;
+                setLocations(details);
+                setDisks(response.data.disks || []);
                 setRoots(available);
-                const candidate = preferred || pathRef.current;
+                if (disconnected) {
+                    history.current = { paths: [''], index: 0 };
+                    await loadFiles('', false);
+                    setError('Volume disconnected or changed.');
+                    return;
+                }
+                if (background) return;
+                if (initialLocation && !preferred && !pathRef.current &&
+                    !details.some(item => item.path === initialLocation.path && item.fingerprint === initialLocation.fingerprint && item.uuid === initialLocation.uuid)) {
+                    setError('Selected volume changed or disconnected.');
+                    setLoading(false);
+                    return;
+                }
+                const candidate = preferred || pathRef.current || initialLocation?.path || '';
                 if (available.length)
-                    await loadFiles(available.some((root) => within(candidate, root)) ? candidate : available[0]);
+                    await loadFiles(available.some((root) => within(candidate, root)) ? candidate : response.data.locations ? '' : available[0]);
                 else {
                     setCurrentPath('');
                     pathRef.current = '';
                     setFiles([]);
                     setLoading(false);
                 }
+                if (response.data.storage_error) setError(response.data.storage_error);
             } catch (failure) {
                 if (request === rootRequestId.current) {
                     setError(messageFor(failure));
@@ -95,7 +150,7 @@ export default function FilesPage() {
                 }
             }
         },
-        [loadFiles]
+        [loadFiles, initialLocation]
     );
 
     useEffect(() => {
@@ -106,6 +161,36 @@ export default function FilesPage() {
             rootRequestId.current += 1;
         };
     }, [isOperator, loadRoots]);
+
+    const watchingVolumes = isOperator && disks.length > 0;
+    useEffect(() => {
+        if (!watchingVolumes) return;
+        const timer = window.setInterval(() => {
+            if (!busy && document.visibilityState === 'visible') loadRoots(undefined, true);
+        }, 5000);
+        return () => window.clearInterval(timer);
+    }, [watchingVolumes, loadRoots, busy]);
+
+    const mountDisk = async (disk, volume) => {
+        setBusy('Mounting volume…');
+        setError('');
+        try {
+            const { data } = await api.get('/devices', { cache: false });
+            const device = data.find(item => item.storage?.fingerprint === disk.fingerprint);
+            if (!device?.allowed_actions?.includes('mount')) throw new Error('This volume cannot be mounted.');
+            await api.post(`/devices/usb/${encodeURIComponent(device.id)}/mount`, {
+                volume_id: volume.id,
+                expected_fingerprint: disk.fingerprint,
+                read_only: disk.read_only || volume.read_only,
+            });
+            await loadRoots();
+            setNotice('Volume mounted.');
+        } catch (failure) {
+            setError(messageFor(failure));
+        } finally {
+            setBusy('');
+        }
+    };
 
     const root = [...roots].sort((a, b) => b.length - a.length).find((item) => within(currentPath, item)) || '';
     const parts = root ? currentPath.slice(root.length).split('/').filter(Boolean) : [];
@@ -121,14 +206,28 @@ export default function FilesPage() {
                       : a.name.localeCompare(b.name))
         );
 
-    const openForm = (action) => {
-        setForm({ action, file: selected });
+    const browseDestination = async (path) => {
+        const serial = ++pickerRequest.current;
+        setPicker({path, folders: []});
+        if (!path) return;
+        try {
+            const {data} = await api.get(`/files/list?path=${encodeURIComponent(path)}${identityQuery(path)}`, { cache: false });
+            if (pickerRequest.current === serial) setPicker({path, folders: data.filter(item => item.type === 'directory')});
+        } catch (failure) {
+            if (pickerRequest.current === serial) setFormError(messageFor(failure));
+        }
+    };
+
+    const openForm = (action, item = selected) => {
+        setContext(null);
+        setPicker(null);
+        setForm({ action, file: item });
         setFormError('');
         setFormValue(
             action === 'rename'
-                ? selected.name
+                ? item.name
                 : ['copy', 'move'].includes(action)
-                  ? join(currentPath, selected.name)
+                  ? join(currentPath, item.name)
                   : ''
         );
         setRootName('');
@@ -161,6 +260,10 @@ export default function FilesPage() {
                 if (form.action === 'mkdir') payload.path = join(currentPath, value);
                 if (form.action === 'rename') payload.new_name = value;
                 if (['copy', 'move'].includes(form.action)) payload.destination = value;
+                const sourceId = locationFor(payload.path)?.identity;
+                const targetId = payload.destination && locationFor(payload.destination)?.identity;
+                if (sourceId) payload.identity = sourceId;
+                if (targetId) payload.destination_identity = targetId;
                 await api.post('/files/action', payload);
                 await loadFiles(currentPath);
             }
@@ -187,6 +290,7 @@ export default function FilesPage() {
                 setBusy(`Uploading ${index + 1} of ${items.length}: ${file.name}`);
                 const body = new FormData();
                 body.append('path', currentPath);
+                if (locationFor(currentPath)?.identity) body.append('identity', locationFor(currentPath).identity);
                 body.append('files', file);
                 try {
                     await api.post('/files/upload', body);
@@ -204,17 +308,17 @@ export default function FilesPage() {
         }
     };
 
-    const download = async () => {
+    const download = async (item = selected) => {
         setBusy('Preparing download…');
         setError('');
         try {
-            const response = await api.get(`/files/download?path=${encodeURIComponent(selected.path)}`, {
+            const response = await api.get(`/files/download?path=${encodeURIComponent(item.path)}${identityQuery(item.path)}`, {
                 responseType: 'blob',
             });
             const url = URL.createObjectURL(response.data);
             const link = document.createElement('a');
             link.href = url;
-            link.download = selected.name;
+            link.download = item.name;
             document.body.appendChild(link);
             link.click();
             link.remove();
@@ -239,8 +343,8 @@ export default function FilesPage() {
             <div className="operations-overview">
                 <div>
                     <span className="eyebrow">FILE WORKSPACE</span>
-                    <h2>Your files. Within reach.</h2>
-                    <p>Browse registered folders and manage files without leaving the panel.</p>
+                    <h2>This Pi</h2>
+                    <p>Browse disks, mounted volumes and shared folders.</p>
                 </div>
                 <div className="toolbar-actions">
                     {isAdmin && (
@@ -253,7 +357,7 @@ export default function FilesPage() {
                         className="control-button icon-only"
                         aria-label="Refresh files"
                         disabled={Boolean(busy) || loading}
-                        onClick={() => (currentPath ? loadFiles(currentPath) : loadRoots())}
+                        onClick={() => loadRoots(currentPath)}
                     >
                         <RefreshCw size={16} />
                     </button>
@@ -338,6 +442,23 @@ export default function FilesPage() {
                                 autoFocus
                             />
                         </label>
+                        {['copy', 'move'].includes(form.action) && (
+                            <div className="toolbar-actions">
+                                <button type="button" className="control-button" onClick={() => browseDestination('')}>Browse destinations</button>
+                                {picker && <div aria-label="Destination folders">
+                                    <strong>{picker.path || 'This Pi'}</strong>
+                                    {picker.path && <button type="button" className="control-button" onClick={() => browseDestination(
+                                        roots.includes(picker.path) ? '' : picker.path.slice(0, picker.path.lastIndexOf('/'))
+                                    )}>Up</button>}
+                                    {(picker.path ? picker.folders : roots.map(path => ({path, name: locationFor(path)?.label || path}))).map(folder =>
+                                        <button key={folder.path} type="button" className="control-button" onClick={() => browseDestination(folder.path)}>
+                                            <Folder size={15}/>{folder.name}</button>)}
+                                    {picker.path && <button type="button" className="control-button is-primary" onClick={() => {
+                                        setFormValue(join(picker.path, form.file.name)); setPicker(null);
+                                    }}>Use this folder</button>}
+                                </div>}
+                            </div>
+                        )}
                         {formError && (
                             <p role="alert" className="form-error">
                                 {formError}
@@ -363,7 +484,7 @@ export default function FilesPage() {
                     </form>
                 </section>
             )}
-            {!roots.length && !loading ? (
+            {!roots.length && !disks.length && !loading ? (
                 <section className="workspace-panel workspace-empty">
                     <HardDrive size={32} />
                     <h3>No file roots configured</h3>
@@ -388,6 +509,7 @@ export default function FilesPage() {
                                         loadFiles(event.target.value);
                                     }}
                                 >
+                                    <option value="">This Pi</option>
                                     {roots.map((item) => (
                                         <option key={item} value={item}>
                                             {item}
@@ -423,6 +545,11 @@ export default function FilesPage() {
                             </div>
                         </div>
                         <div className="path-toolbar">
+                            {[-1, 1].map(step => <button key={step} className="control-button icon-only" aria-label={step < 0 ? 'Back' : 'Forward'}
+                                disabled={Boolean(busy) || history.current.index + step < 0 || history.current.index + step >= history.current.paths.length}
+                                onClick={() => { history.current.index += step; loadFiles(history.current.paths[history.current.index], false); }}>
+                                {step < 0 ? <ArrowLeft size={16}/> : <ArrowRight size={16}/>}</button>)}
+                            <button className="control-button" onClick={() => loadFiles('')}>This Pi</button>
                             <button
                                 className="control-button icon-only"
                                 aria-label="Parent folder"
@@ -442,7 +569,7 @@ export default function FilesPage() {
                                         loadFiles(root);
                                     }}
                                 >
-                                    {root || 'Loading roots…'}
+                                    {root || 'Locations'}
                                 </button>
                                 {parts.map((name, index) => (
                                     <span key={index}>
@@ -460,6 +587,26 @@ export default function FilesPage() {
                                 ))}
                             </nav>
                         </div>
+                        {!currentPath && <div className="toolbar-actions" aria-label="This Pi locations">
+                            {disks.map(disk => <article key={disk.device_path} className="workspace-panel">
+                                <strong>{disk.model || disk.name}</strong>
+                                <p>{disk.system ? 'System disk' : disk.transport || 'Disk'} · {formatBytes(disk.size_bytes)}</p>
+                                {disk.partitions?.map(volume => <div key={volume.path}>
+                                    <p>{volume.label || volume.name} · {volume.filesystem || 'Unformatted'} · {formatBytes(volume.size_bytes)}</p>
+                                    {volume.mounted
+                                        ? <small>{formatBytes(volume.available_bytes)} free{disk.read_only || volume.read_only ? ' · Read-only' : ''}</small>
+                                        : <small>Unmounted</small>}
+                                    {!disk.system && disk.transport === 'usb' && disk.removable && !disk.read_only &&
+                                        !volume.mounted && volume.filesystem && (
+                                            <button type="button" className="control-button" disabled={Boolean(busy)}
+                                                onClick={() => mountDisk(disk, volume)}>Mount</button>
+                                        )}
+                                </div>)}
+                            </article>)}
+                            {locations.map(location => <button key={location.path} className="control-button" onClick={() => loadFiles(location.path)}>
+                                {location.kind === 'volume' ? <HardDrive size={18}/> : <Folder size={18}/>}
+                                {location.label} <small>{location.path}</small></button>)}
+                        </div>}
                         <div className="workspace-toolbar file-filters">
                             <label className="search-field">
                                 <Search size={16} />
@@ -503,18 +650,33 @@ export default function FilesPage() {
                                     {visible.map((item) => (
                                         <tr
                                             key={item.path}
+                                            tabIndex={0}
+                                            onFocus={() => setSelected(item)}
+                                            onClick={() => {setSelected(item); setContext(null);}}
+                                            onDoubleClick={() => item.type === 'directory' ? loadFiles(item.path) : download(item)}
+                                            onContextMenu={event => {event.preventDefault(); setSelected(item); setContext(item);}}
+                                            onKeyDown={event => {
+                                                if (busy) return;
+                                                if (event.key === 'Enter') {
+                                                    event.preventDefault();
+                                                    if (item.type === 'directory') loadFiles(item.path); else download(item);
+                                                } else if (event.key === 'F2') openForm('rename', item);
+                                                else if (event.key === 'Delete') openForm('delete', item);
+                                                else if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+                                                    event.preventDefault(); setContext(item);
+                                                } else if (event.key === 'Escape') setContext(null);
+                                                else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                                                    event.preventDefault();
+                                                    (event.key === 'ArrowDown' ? event.currentTarget.nextElementSibling : event.currentTarget.previousElementSibling)?.focus();
+                                                }
+                                            }}
                                             className={selected?.path === item.path ? 'is-selected' : ''}
                                         >
                                             <td>
                                                 <button
                                                     className="entity-button"
                                                     disabled={Boolean(busy)}
-                                                    onClick={() => {
-                                                        if (item.type === 'directory') {
-                                                            setForm(null);
-                                                            loadFiles(item.path);
-                                                        } else setSelected(item);
-                                                    }}
+                                                    onClick={() => setSelected(item)}
                                                 >
                                                     <span
                                                         className={`entity-icon ${item.type === 'directory' ? 'is-folder' : ''}`}
@@ -576,7 +738,7 @@ export default function FilesPage() {
                             <span>
                                 {visible.length} of {files.length} items
                             </span>
-                            <span>Registered roots only</span>
+                            <span>Managed locations</span>
                         </footer>
                     </section>
                     {selected && (
@@ -594,6 +756,11 @@ export default function FilesPage() {
                                     <X size={17} />
                                 </button>
                             </header>
+                            {context && <div role="menu" aria-label="File actions" className="toolbar-actions">
+                                {['rename','copy','move','delete'].map(action => <button key={action} role="menuitem" className="control-button"
+                                    onClick={() => openForm(action, context)}>{action}</button>)}
+                                <button className="control-button" onClick={() => setContext(null)}>Close menu</button>
+                            </div>}
                             <div className="file-preview-icon">
                                 {selected.type === 'directory' ? <Folder size={44} /> : <File size={44} />}
                             </div>
@@ -613,7 +780,7 @@ export default function FilesPage() {
                             </dl>
                             <div className="inspector-actions">
                                 {selected.type !== 'directory' && (
-                                    <button className="control-button" disabled={Boolean(busy)} onClick={download}>
+                                    <button className="control-button" disabled={Boolean(busy)} onClick={() => download()}>
                                         <Download size={16} />
                                         Download
                                     </button>

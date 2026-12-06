@@ -2,7 +2,7 @@
 Pi Control Panel - Backup Service
 
 Handles scheduled local exports, encrypted database backup bundles,
-Google Drive upload, and 90-day backup-file retention.
+Google Drive upload, and backup-file retention.
 """
 
 import asyncio
@@ -202,6 +202,16 @@ class GDriveBackupService:
             "errors": [],
         }
 
+        # Free space before exporting. A failed telemetry query or backup
+        # must not skip expiration of files already on disk.
+        try:
+            result["backup_file_retention"] = await self.enforce_backup_file_retention()
+            if result["backup_file_retention"].get("status") == "failed":
+                result["errors"].extend(result["backup_file_retention"].get("errors", []))
+        except Exception as exc:
+            logger.error("Backup file retention failed", error=str(exc))
+            result["errors"].append(str(exc))
+
         try:
             if settings.backup_daily_export_enabled:
                 result["daily_export"] = await self.export_pending_daily_data()
@@ -215,10 +225,6 @@ class GDriveBackupService:
             result["retention"] = await self.enforce_retention()
             if result["retention"].get("status") == "failed":
                 result["errors"].extend(result["retention"].get("errors", []))
-
-            result["backup_file_retention"] = await self.enforce_backup_file_retention()
-            if result["backup_file_retention"].get("status") == "failed":
-                result["errors"].extend(result["backup_file_retention"].get("errors", []))
 
             result["status"] = "completed" if not result["errors"] else "completed_with_errors"
         except Exception as exc:
@@ -504,17 +510,12 @@ class GDriveBackupService:
         }
         cutoff = datetime.now() - timedelta(days=max(1, settings.backup_retention_days))
 
-        for path in self._iter_retention_candidate_files():
-            try:
-                if datetime.fromtimestamp(path.stat().st_mtime) < cutoff:
-                    path.unlink()
-                    result["local_deleted"].append(path.name)
-            except Exception as exc:
-                result["errors"].append(f"local:{path.name}:{exc}")
+        result["local_deleted"], result["errors"] = await asyncio.to_thread(self.delete_expired_local_backups, cutoff)
 
         if self._gdrive_active():
             try:
-                remote_deleted = await asyncio.to_thread(self._delete_expired_drive_backups, cutoff)
+                drive_cutoff = datetime.now() - timedelta(days=settings.backup_drive_retention_days)
+                remote_deleted = await asyncio.to_thread(self._delete_expired_drive_backups, drive_cutoff)
                 result["remote_deleted"].extend(remote_deleted)
             except Exception as exc:
                 result["errors"].append(f"drive:{exc}")
@@ -522,6 +523,21 @@ class GDriveBackupService:
         if result["errors"]:
             result["status"] = "failed"
         return result
+
+    def delete_expired_local_backups(self, cutoff: datetime) -> tuple[list[str], list[str]]:
+        """Remove generated backup files older than the cutoff."""
+        deleted = []
+        errors = []
+        for path in self._iter_retention_candidate_files():
+            try:
+                if not path.is_symlink() and path.lstat().st_mtime < cutoff.timestamp():
+                    path.unlink()
+                    deleted.append(path.name)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                errors.append(f"local:{path.name}:{exc}")
+        return deleted, errors
 
     def _iter_retention_candidate_files(self) -> List[Path]:
         if not self.backup_dir.exists():

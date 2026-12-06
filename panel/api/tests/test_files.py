@@ -179,3 +179,42 @@ def test_competing_destination_creation_never_overwrites(tmp_path, monkeypatch, 
         perform_file_action(operation, str(source), str(target))
     assert target.read_text() == 'concurrent user data'
     assert source.read_text() == 'source'
+
+
+@pytest.mark.asyncio
+async def test_volume_identity_must_match_even_after_path_reuse(tmp_path, monkeypatch):
+    from routers import files
+
+    root = tmp_path / "usb"
+    root.mkdir()
+
+    async def mounted():
+        return [{"path": str(root), "identity": "new-disk", "mount_id": "20", "read_only": False}]
+
+    monkeypatch.setattr(files, "external_path", lambda path: path.startswith(str(root)))
+    monkeypatch.setattr(files, "volume_locations", mounted)
+    with pytest.raises(HTTPException) as error:
+        await file_action(FileAction(action="mkdir", path=str(root / "test"), identity="old-disk"), ADMIN)
+    assert error.value.status_code == 409
+    assert not (root / "test").exists()
+
+    # A replacement can also arrive after inventory resolution. Check the
+    # mount on the opened directory before issuing the filesystem mutation.
+    monkeypatch.setattr(files, "mount_id", lambda _descriptor: "21")
+    with pytest.raises(HTTPException) as error:
+        await file_action(FileAction(action="mkdir", path=str(root / "test"), identity="new-disk"), ADMIN)
+    assert error.value.status_code == 403
+    assert not (root / "test").exists()
+
+
+@pytest.mark.asyncio
+async def test_recursive_file_action_preserves_credentials(tmp_path):
+    folder = tmp_path / "managed"
+    credentials = folder / ".ssh"
+    credentials.mkdir(parents=True)
+    key = credentials / "id_ed25519"
+    key.write_text("private")
+    with pytest.raises(HTTPException) as error:
+        await file_action(FileAction(action="delete", path=str(folder)), ADMIN)
+    assert error.value.status_code == 403
+    assert key.read_text() == "private"

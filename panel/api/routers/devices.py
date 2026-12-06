@@ -52,18 +52,22 @@ class GPIOConfig(BaseModel):
     value: Optional[int] = None  # 0 or 1 for output
 
 
-class UsbMountRequest(BaseModel):
+class UsbSelection(BaseModel):
+    expected_fingerprint: Optional[str] = None
+
+
+class UsbMountRequest(UsbSelection):
     volume_id: Optional[str] = None
     read_only: bool = False
 
 
-class UsbFormatRequest(BaseModel):
+class UsbFormatRequest(UsbSelection):
     filesystem: str
     label: str = "PI-USB"
     confirmation: str
 
 
-class UsbWriteTestRequest(BaseModel):
+class UsbWriteTestRequest(UsbSelection):
     volume_id: Optional[str] = None
     size_mb: int = Field(default=64, ge=1, le=1024)
 
@@ -375,10 +379,11 @@ async def list_usb_devices(user: dict = Depends(get_current_user)):
 @router.post("/usb/{device_id}/eject")
 async def eject_usb(
     device_id: str,
-    user: dict = Depends(require_role("admin", "operator"))
+    user: dict = Depends(require_role("admin", "operator")),
+    request: Optional[UsbSelection] = None
 ):
     """Safely eject a USB device."""
-    return await _execute_usb_action(device_id, "eject", {}, user)
+    return await _execute_usb_action(device_id, "eject", request.model_dump() if request else {}, user)
 
 
 @router.post("/usb/{device_id}/mount")
@@ -394,8 +399,9 @@ async def mount_usb(
 async def unmount_usb(
     device_id: str,
     user: dict = Depends(require_role("admin", "operator")),
+    request: Optional[UsbSelection] = None,
 ):
-    return await _execute_usb_action(device_id, "unmount", {}, user)
+    return await _execute_usb_action(device_id, "unmount", request.model_dump() if request else {}, user)
 
 
 @router.post(
@@ -414,6 +420,7 @@ async def format_usb(
         type="usb_format",
         config={
             "device_id": device_id,
+            "expected_fingerprint": request.expected_fingerprint,
             "filesystem": request.filesystem,
             "label": request.label,
             "confirmation": request.confirmation,
@@ -438,6 +445,7 @@ async def write_test_usb(
         type="usb_write_test",
         config={
             "device_id": device_id,
+            "expected_fingerprint": request.expected_fingerprint,
             "volume_id": request.volume_id,
             "size_mb": request.size_mb,
         },
@@ -453,6 +461,10 @@ async def prepare_usb_job_config(job_type: str, config: Dict) -> Dict:
     storage = (target or {}).get("storage") or {}
     if not target or not storage:
         raise HTTPException(status_code=404, detail="USB storage device not found")
+    if config.get("expected_fingerprint") and config["expected_fingerprint"] != storage.get("fingerprint"):
+        raise HTTPException(409, "Selected disk changed. Refresh Devices.")
+    if storage.get("system"):
+        raise HTTPException(status_code=403, detail="System disk cannot be modified")
     if storage.get("transport") != "usb" or not storage.get("removable"):
         raise HTTPException(status_code=400, detail="Only removable USB disks are supported")
 
@@ -487,6 +499,8 @@ async def _execute_usb_action(
     target = next((item for item in devices if item.get("id") == device_id), None)
     if not target or not target.get("storage"):
         raise HTTPException(status_code=404, detail="USB storage device not found")
+    if target["storage"].get("system"):
+        raise HTTPException(status_code=403, detail="System disk cannot be modified")
     if action not in (target.get("allowed_actions") or []):
         raise HTTPException(status_code=403, detail=f"USB action not allowed: {action}")
     try:

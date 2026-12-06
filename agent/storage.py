@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -50,6 +51,11 @@ def _fingerprint(node: Dict[str, Any]) -> str:
         str(node.get(key) or "")
         for key in ("path", "maj:min", "serial", "size", "model")
     )
+    diskseq = Path("/sys/class/block") / str(node.get("kname") or node.get("name")) / "diskseq"
+    try:
+        identity += "|" + diskseq.read_text().strip()
+    except OSError:
+        pass
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
 
 
@@ -61,6 +67,7 @@ def _volume(node: Dict[str, Any]) -> Dict[str, Any]:
         "path": str(node.get("path") or ""),
         "type": str(node.get("type") or ""),
         "size_bytes": _as_int(node.get("size")),
+        "major_minor": node.get("maj:min"),
         "filesystem": node.get("fstype"),
         "filesystem_version": node.get("fsver"),
         "label": node.get("label"),
@@ -77,7 +84,7 @@ def _volume(node: Dict[str, Any]) -> Dict[str, Any]:
 def _flatten_volumes(nodes: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
     volumes: List[Dict[str, Any]] = []
     for node in nodes:
-        if node.get("type") in {"part", "crypt", "lvm"}:
+        if node.get("type") in {"part", "crypt", "lvm"} or _mount_points(node):
             volumes.append(_volume(node))
         volumes.extend(_flatten_volumes(node.get("children") or []))
     return volumes
@@ -91,7 +98,7 @@ def discover_block_devices() -> List[Dict[str, Any]]:
     nodes = json.loads(result.stdout or "{}").get("blockdevices") or []
     devices: List[Dict[str, Any]] = []
     for node in nodes:
-        if node.get("type") != "disk":
+        if node.get("type") != "disk" or str(node.get("name", "")).startswith(("ram", "zram", "nbd")):
             continue
         volumes = _flatten_volumes(node.get("children") or [])
         if node.get("fstype") or _mount_points(node):
@@ -107,7 +114,9 @@ def discover_block_devices() -> List[Dict[str, Any]]:
                 "name": str(node.get("name") or ""),
                 "device_path": str(node.get("path") or ""),
                 "major_minor": node.get("maj:min"),
-                "transport": node.get("tran"),
+                "transport": node.get("tran") or ("mmc" if str(node.get("name", "")).startswith("mmcblk") else None),
+                "system": any(point in {"/", "/boot", "/boot/firmware", "[SWAP]"} or
+                              point.split("/")[:2][-1] in {"boot", "usr", "var", "etc", "home", "opt", "srv", "root", "run"} and not point.startswith("/run/media/") for point in mount_points),
                 "removable": _as_bool(node.get("rm")),
                 "hotplug": _as_bool(node.get("hotplug")),
                 "read_only": _as_bool(node.get("ro")),
@@ -147,6 +156,8 @@ def get_safe_usb_device(device_path: str, fingerprint: str) -> Dict[str, Any]:
         raise StorageSafetyError("Device identity changed; refresh and try again")
     if target.get("transport") != "usb" or not target.get("removable"):
         raise StorageSafetyError("Only removable USB disks are supported")
+    if target.get("system"):
+        raise StorageSafetyError("System boot/root disk cannot be modified")
     if target.get("read_only"):
         raise StorageSafetyError("The USB disk is hardware read-only")
 
@@ -208,9 +219,24 @@ def unmount_device(device: Dict[str, Any]) -> List[str]:
 def mount_volume(volume_path: str, read_only: bool = False) -> str:
     if not volume_path.startswith("/dev/"):
         raise StorageSafetyError("Invalid volume path")
-    command = ["udisksctl", "mount", "-b", volume_path]
-    if read_only:
-        command.extend(["-o", "ro"])
+    mount_user = os.getenv("PI_STORAGE_USER")
+    if mount_user:
+        name = Path(volume_path).name
+        if volume_path != f"/dev/{name}" or not re.fullmatch(r"[A-Za-z0-9]+", name):
+            raise StorageSafetyError("Invalid USB block device name")
+        options = ["as-user", "s", mount_user]
+        if read_only:
+            options.extend(["options", "s", "ro"])
+        command = [
+            "busctl", "--system", "--timeout=55s", "call", "org.freedesktop.UDisks2",
+            f"/org/freedesktop/UDisks2/block_devices/{name}",
+            "org.freedesktop.UDisks2.Filesystem", "Mount", "a{sv}",
+            str(len(options) // 3), *options,
+        ]
+    else:
+        command = ["udisksctl", "mount", "-b", volume_path]
+        if read_only:
+            command.extend(["-o", "ro"])
     result = _run(command, timeout=60)
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or "Mount failed")

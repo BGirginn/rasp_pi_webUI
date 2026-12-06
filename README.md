@@ -108,6 +108,8 @@ Core flow:
 
 ---
 
+[Rust ve performans değerlendirmesi (Türkçe)](docs/RUST_VE_IYILESTIRME.md)
+
 ## Project Structure
 
 ```text
@@ -601,3 +603,22 @@ Dashboard acilmiyorsa:
 MIT License - detaylar icin [LICENSE](./LICENSE).
 
 Günlük servis/dosya yönetimi geliştirmeleri ve doğrulama sınırları: [2026-11-05 uygulama notu](docs/OPERATIONS_WORKSPACE_2026-11-05.md).
+
+### Storage and Git workspaces
+
+Open **Files → This Pi** to browse accessible partitions, user folders, and registered project folders. Devices lists the system disk and partitions. Use **Open in Files** on a mounted external partition, or **Mount** on a supported removable USB partition. External volumes are browsable under `/mnt`, `/media`, or `/run/media` when the panel service account can access their contents. The native installer mounts on behalf of that account. Linux filesystem ownership still applies.
+
+In **Projects**, register an existing folder, then open or initialize its repository. To clone, register an empty folder and enter the repository URL. Admins generate a dedicated SSH key and verify the server's fingerprint in **Git SSH settings**. Add the displayed public key to your Git server with the access the Pi needs. Pull applies fast-forward updates. The workbench supports standalone Git working trees and a single `origin`. Git linked worktrees and submodules are outside this workbench's scope.
+
+### Temporary Pi desktop login
+
+On the Pi, open **Pi Control Panel** from the desktop's System menu. The native installer enables this shortcut for the Linux account running `pi-control.service`. The launcher must run in that account's active local X11 or Wayland logind session. It opens the panel directly at `http://127.0.0.1:8080/` and signs in as the existing panel user `admin`. A missing desktop session, a disabled shortcut, or an expired ticket leaves the ordinary sign-in screen available.
+
+The API issues a single-use, 30-second ticket over `/run/pi-control/desktop-login.sock` (mode 0600), verifies the caller's Linux credentials and graphical session, and records successful exchanges as `desktop_login` in the audit log. Remote URLs still require the configured credentials. An established desktop session follows the usual refresh and logout rules, and privileged actions retain their step-up checks.
+
+To switch off new desktop logins, run `sudo systemctl edit pi-control.service` and add the following override, then run `sudo systemctl restart pi-control.service`. Existing sessions can be revoked from the panel.
+
+```ini
+[Service]
+Environment=PI_DESKTOP_LOGIN=0
+```

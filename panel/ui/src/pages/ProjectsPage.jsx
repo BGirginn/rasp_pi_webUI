@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Archive, FolderGit2, Plus, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
+import { GitIdentity, ProjectGit } from '../components/ProjectGit';
 import { api } from '../services/api';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../hooks/useAuth';
@@ -80,7 +81,7 @@ export function ProjectsPage() {
 
   return <div className="space-y-6 pb-10">
     <div className="flex items-center justify-between gap-4">
-      <div><h1 className="text-3xl font-semibold">Projects</h1><p className="text-sm text-gray-500">Registered roots and verified local snapshots</p></div>
+      <div><h1 className="text-3xl font-semibold">Projects</h1><p className="text-sm text-gray-500">Registered repositories and local snapshots</p></div>
       <button title="Refresh projects" onClick={load} className={`h-10 w-10 grid place-items-center rounded-lg border ${panel}`}><RefreshCw size={18} /></button>
     </div>
 
@@ -92,6 +93,7 @@ export function ProjectsPage() {
       <button disabled={busy === 'register'} className="h-10 rounded-lg bg-emerald-600 px-4 text-white disabled:opacity-50"><Plus className="inline mr-2" size={17} />Register</button>
     </form>}
 
+    {isAdmin && <GitIdentity />}
     <div className="space-y-4">
       {projects.map((project) => <section key={project.id} className={`rounded-lg border ${panel}`}>
         <header className="flex flex-wrap items-center gap-3 border-b border-white/10 p-4">
@@ -100,6 +102,7 @@ export function ProjectsPage() {
           <button title="Create snapshot" disabled={busy === `snapshot:${project.id}`} onClick={() => createSnapshot(project)} className="h-9 rounded-lg bg-blue-600 px-3 text-sm text-white disabled:opacity-50"><Archive className="inline mr-2" size={16} />Snapshot</button>
           {isAdmin && <button title="Unregister project" onClick={() => unregister(project)} className="h-9 w-9 rounded-lg border border-red-500/30 text-red-400"><Trash2 className="mx-auto" size={16} /></button>}
         </header>
+        <ProjectGit project={project} />
         <div className="divide-y divide-white/10">
           {(snapshots[project.id] || []).map((snapshot) => <div key={snapshot.id} className="flex flex-wrap items-center gap-3 px-4 py-3 text-sm">
             <div className="min-w-0 flex-1"><p>{new Date(snapshot.created_at).toLocaleString()}</p><p className="truncate text-xs text-gray-500">{snapshot.checksum.slice(0, 16)} · {formatBytes(snapshot.size_bytes)}</p></div>

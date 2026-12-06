@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Pi Control Panel
+Exec=/usr/bin/python3 /opt/pi-control/current/scripts/desktop-login.py
+Icon=preferences-system
+Terminal=false
+Categories=System;

@@ -109,6 +109,10 @@ class PiAgent:
             "logging": {"level": "INFO"},
         }
     
+    async def _storage_inventory(self):
+        from storage import discover_block_devices
+        return await asyncio.to_thread(discover_block_devices)
+
     async def _handle_rpc(self, method: str, params: dict) -> dict:
         """Handle RPC requests from Panel API."""
         logger.debug("RPC request received", method=method)
@@ -173,6 +177,7 @@ class PiAgent:
             "system.execute": self._execute_command,
             
             # Devices
+            "storage.list": self._storage_inventory,
             "devices.list": self.provider_manager.get_devices,
             "devices.command": self._send_device_command,
         }
