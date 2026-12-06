@@ -98,9 +98,9 @@ class TestRouteInventory:
             for method in route.methods
         ]
 
-        assert len(routes) == 200
+        assert len(routes) == 202
         assert len(operations) == len(set(operations))
-        assert sum(path.startswith("/api") for _, path in operations) == 199
+        assert sum(path.startswith("/api") for _, path in operations) == 201
 
     def test_every_non_public_api_route_requires_authentication(self):
         from main import app

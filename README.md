@@ -608,6 +608,8 @@ Günlük servis/dosya yönetimi geliştirmeleri ve doğrulama sınırları: [202
 
 Open **Files → This Pi** to browse accessible partitions, user folders, and registered project folders. Devices lists the system disk and partitions. Use **Open in Files** on a mounted external partition, or **Mount** on a supported removable USB partition. External volumes are browsable under `/mnt`, `/media`, or `/run/media` when the panel service account can access their contents. The native installer mounts on behalf of that account. Linux filesystem ownership still applies.
 
+In **Devices → Storage**, expand **Partition details** to see device paths and UUIDs. Admins can format or relabel a writable, unmounted USB partition. **Format partition** erases the selected partition's files and preserves the partition table. **Format disk** erases the whole USB disk. Both formats require typing the named target and run through **Jobs**.
+
 In **Projects**, register an existing folder, then open or initialize its repository. To clone, register an empty folder and enter the repository URL. Admins generate a dedicated SSH key and verify the server's fingerprint in **Git SSH settings**. Add the displayed public key to your Git server with the access the Pi needs. Pull applies fast-forward updates. The workbench supports standalone Git working trees and a single `origin`. Git linked worktrees and submodules are outside this workbench's scope.
 
 ### Temporary Pi desktop login

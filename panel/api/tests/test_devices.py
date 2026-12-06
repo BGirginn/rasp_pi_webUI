@@ -279,3 +279,30 @@ async def test_prepare_usb_job_config_uses_server_discovery(monkeypatch):
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+@pytest.mark.asyncio
+async def test_partition_jobs_require_a_fresh_unmounted_selection(monkeypatch):
+    from unittest.mock import AsyncMock
+    from fastapi import HTTPException
+    from routers import devices
+
+    volume = {"id": "sda2", "type": "part", "path": "/dev/sda2", "fingerprint": "volume", "filesystem": "ext4"}
+    monkeypatch.setattr(devices, "_get_cached_devices", AsyncMock(return_value=[{
+        "id": "usb-1",
+        "storage": {"device_path": "/dev/sda", "fingerprint": "disk", "transport": "usb",
+                    "removable": True, "partitions": [volume]},
+    }]))
+    config = {"device_id": "usb-1", "expected_fingerprint": "disk", "volume_id": "sda2",
+              "volume_fingerprint": "volume", "filesystem": "ext4", "label": "TEST",
+              "confirmation": "ERASE usb-1/sda2", "device_path": "/dev/mmcblk0",
+              "volume_path": "/dev/mmcblk0p2"}
+    actual = await devices.prepare_usb_job_config("usb_partition_format", config)
+    assert actual["device_path"] == "/dev/sda"
+    assert "volume_path" not in actual
+    for update in ({"confirmation": "ERASE usb-1"}, {"volume_fingerprint": "stale"}, {"expected_fingerprint": None}):
+        with pytest.raises(HTTPException):
+            await devices.prepare_usb_job_config("usb_partition_format", {**config, **update})
+    volume["mounted"] = True
+    with pytest.raises(HTTPException):
+        await devices.prepare_usb_job_config("usb_partition_label", config)

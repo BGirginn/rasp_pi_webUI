@@ -111,7 +111,7 @@ class JobRunner:
 
         for job_type in (
             "backup", "restore", "update", "cleanup", "healthcheck",
-            "usb_format", "usb_write_test",
+            "usb_format", "usb_write_test", "usb_partition_format", "usb_partition_label",
         ):
             self.register_handler(job_type, UnsupportedJobHandler(job_type))
 
@@ -259,7 +259,9 @@ class JobRunner:
                 job.checkpoint = snapshot
                 self._save_job(job)
 
-            self._transition(job, "execute", 25)
+            self._transition(job, "execute", 25, cancellable=job.type not in {
+                "usb_format", "usb_partition_format", "usb_partition_label",
+            })
             result = await self._run_with_timeout(
                 handler.execute(job),
                 int(job.config.get("timeout", self._default_timeout)),

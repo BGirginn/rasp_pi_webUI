@@ -23,8 +23,10 @@ from .runner import Job
 from storage import (
     StorageSafetyError,
     discover_block_devices,
+    ensure_editable_partition,
     get_safe_usb_device,
     resolve_volume,
+    storage_operation,
     unmount_device,
 )
 
@@ -645,7 +647,11 @@ class UsbFormatJobHandler:
         return {"passed": True, "device": device["device_path"]}
 
     async def execute(self, job: Job) -> Dict[str, Any]:
-        return await asyncio.to_thread(self._format, job)
+        return await asyncio.to_thread(self._format_exclusive, job)
+
+    def _format_exclusive(self, job: Job) -> Dict[str, Any]:
+        with storage_operation():
+            return self._format(job)
 
     def _format(self, job: Job) -> Dict[str, Any]:
         config = job.config
@@ -726,6 +732,100 @@ class UsbFormatJobHandler:
             raise RuntimeError(result.stderr.strip() or f"{command[0]} failed")
 
 
+class UsbPartitionJobHandler:
+    """Format or rename a single inactive partition on a verified USB disk."""
+
+    LABEL_TOOLS = {
+        "vfat": ("fatlabel", 11),
+        "exfat": ("exfatlabel", 15),
+        "ext4": ("e2label", 16),
+    }
+
+    def _selected(self, config: Dict[str, Any]) -> Dict[str, Any]:
+        device = get_safe_usb_device(config["device_path"], config["fingerprint"])
+        volume = resolve_volume(device, config["volume_id"])
+        if not volume.get("fingerprint") or config.get("volume_fingerprint") != volume["fingerprint"]:
+            raise StorageSafetyError("Partition changed. Refresh Devices and select it again.")
+        ensure_editable_partition(volume)
+        return volume
+
+    def _operation(self, job: Job, volume: Dict[str, Any]) -> tuple[list[str], str, str]:
+        config = job.config
+        path = volume["path"]
+        if job.type == "usb_partition_format":
+            if config.get("confirmation") != f"ERASE {config['device_id']}/{volume['id']}":
+                raise StorageSafetyError("Exact partition erase confirmation is required")
+            filesystem = config.get("filesystem")
+            if filesystem not in UsbFormatJobHandler.FILESYSTEMS:
+                raise StorageSafetyError("Unsupported USB filesystem")
+            expected = "vfat" if filesystem == "fat32" else filesystem
+            prefix = list(UsbFormatJobHandler.FILESYSTEMS[filesystem])
+        else:
+            expected = volume.get("filesystem")
+            if expected not in self.LABEL_TOOLS:
+                raise StorageSafetyError("Label editing is unavailable for this filesystem")
+            prefix = [self.LABEL_TOOLS[expected][0]]
+
+        label = str(config.get("label") or "").strip()
+        limit = self.LABEL_TOOLS[expected][1]
+        if not re.fullmatch(rf"[A-Za-z0-9][A-Za-z0-9 _.-]{{0,{limit - 1}}}", label):
+            raise StorageSafetyError(f"Enter a label of 1–{limit} ASCII letters, digits, spaces, dots, dashes or underscores")
+        if expected == "vfat":
+            label = label.upper()
+        command = [*prefix, label, path] if job.type == "usb_partition_format" else [*prefix, path, label]
+        return command, expected, label
+
+    async def precheck(self, job: Job) -> Dict[str, Any]:
+        try:
+            volume = await asyncio.to_thread(self._selected, job.config)
+            command, _, _ = self._operation(job, volume)
+        except (StorageSafetyError, KeyError) as exc:
+            return {"passed": False, "reason": str(exc)}
+        required = [command[0], "udevadm", "blkid"]
+        if job.type == "usb_partition_format":
+            required.append("wipefs")
+        missing = [tool for tool in required if not shutil.which(tool)]
+        return {"passed": not missing, "reason": f"Missing tools: {', '.join(missing)}" if missing else ""}
+
+    async def execute(self, job: Job) -> Dict[str, Any]:
+        return await asyncio.to_thread(self._execute, job)
+
+    def _execute(self, job: Job) -> Dict[str, Any]:
+        with storage_operation():
+            volume = self._selected(job.config)
+            command, filesystem, label = self._operation(job, volume)
+            path = volume["path"]
+            if job.type == "usb_partition_format":
+                UsbFormatJobHandler._checked(["wipefs", "--all", "--lock", path])
+                # Check the physical partition again. Wiping the old filesystem
+                # can change its UUID and label before the new filesystem exists.
+                disk = get_safe_usb_device(job.config["device_path"], job.config["fingerprint"])
+                current = resolve_volume(disk, job.config["volume_id"])
+                if any(current.get(key) != volume.get(key) for key in ("path", "major_minor", "part_uuid", "size_bytes")):
+                    raise StorageSafetyError("Partition identity changed during formatting")
+                ensure_editable_partition(current)
+            UsbFormatJobHandler._checked(command, timeout=180)
+            UsbFormatJobHandler._checked(["udevadm", "settle", "--timeout=15"], timeout=20)
+            return {"partition_path": path, "filesystem": filesystem, "label": label}
+
+    async def verify(self, job: Job, result: Dict[str, Any]) -> Dict[str, Any]:
+        disk = await asyncio.to_thread(get_safe_usb_device, job.config["device_path"], job.config["fingerprint"])
+        volume = resolve_volume(disk, job.config["volume_id"])
+        def read_blkid(tag):
+            probe = subprocess.run(
+                ["blkid", "-p", "-s", tag, "-o", "value", volume["path"]],
+                capture_output=True, text=True, timeout=10,
+            )
+            return probe.stdout.rstrip("\n") if probe.returncode == 0 else None
+
+        filesystem, label = await asyncio.to_thread(lambda: (read_blkid("TYPE"), read_blkid("LABEL")))
+        return {
+            "passed": volume["path"] == result["partition_path"]
+            and filesystem == result["filesystem"] and label == result["label"],
+            "reason": "The partition filesystem or label did not match the requested change",
+        }
+
+
 class UsbWriteTestJobHandler:
     """Write, fsync, checksum, read and remove a temporary USB test file."""
 
@@ -744,7 +844,11 @@ class UsbWriteTestJobHandler:
         return {"passed": True, "volume": volume["path"]}
 
     async def execute(self, job: Job) -> Dict[str, Any]:
-        return await asyncio.to_thread(self._write_test, job)
+        return await asyncio.to_thread(self._write_test_exclusive, job)
+
+    def _write_test_exclusive(self, job: Job) -> Dict[str, Any]:
+        with storage_operation():
+            return self._write_test(job)
 
     def _write_test(self, job: Job) -> Dict[str, Any]:
         device = get_safe_usb_device(job.config["device_path"], job.config["fingerprint"])
@@ -798,6 +902,8 @@ def register_builtin_handlers(runner, config: dict) -> Dict[str, Any]:
         "healthcheck": HealthCheckJobHandler(),
         "usb_format": UsbFormatJobHandler(),
         "usb_write_test": UsbWriteTestJobHandler(),
+        "usb_partition_format": UsbPartitionJobHandler(),
+        "usb_partition_label": UsbPartitionJobHandler(),
     }
     for job_type, handler in registered.items():
         runner.register_handler(job_type, handler)

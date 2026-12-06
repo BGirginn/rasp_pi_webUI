@@ -27,6 +27,7 @@ from storage import (
     mount_volume,
     power_off_device,
     resolve_volume,
+    storage_operation,
     unmount_device,
 )
 
@@ -607,29 +608,7 @@ class DevicesProvider(BaseProvider):
         storage = resource.metadata.get("storage") or {}
         try:
             if platform.system() == "Linux":
-                device = await asyncio.to_thread(
-                    get_safe_usb_device,
-                    storage.get("device_path", ""),
-                    params.get("expected_fingerprint") or storage.get("fingerprint", ""),
-                )
-                if action == "mount":
-                    volume = resolve_volume(device, params.get("volume_id"))
-                    mount_point = await asyncio.to_thread(
-                        mount_volume,
-                        volume["path"],
-                        bool(params.get("read_only", False)),
-                    )
-                    message = f"Mounted at {mount_point}"
-                    data = {"mount_point": mount_point, "volume_id": volume["id"]}
-                elif action == "unmount":
-                    unmounted = await asyncio.to_thread(unmount_device, device)
-                    message = "USB volumes unmounted"
-                    data = {"unmounted": unmounted}
-                else:
-                    unmounted = await asyncio.to_thread(unmount_device, device)
-                    await asyncio.to_thread(power_off_device, device)
-                    message = "USB device safely ejected"
-                    data = {"unmounted": unmounted}
+                message, data = await asyncio.to_thread(self._linux_storage_action, storage, action, params)
             elif platform.system() == "Darwin" and action == "eject":
                 mount_point = resource.metadata.get("mount_point")
                 result = await asyncio.to_thread(
@@ -659,6 +638,23 @@ class DevicesProvider(BaseProvider):
                 error=f"{action.upper()}_FAILED",
             )
     
+    @staticmethod
+    def _linux_storage_action(storage, action, params):
+        with storage_operation():
+            device = get_safe_usb_device(
+                storage.get("device_path", ""),
+                params.get("expected_fingerprint") or storage.get("fingerprint", ""),
+            )
+            if action == "mount":
+                volume = resolve_volume(device, params.get("volume_id"))
+                mount_point = mount_volume(volume["path"], bool(params.get("read_only", False)))
+                return f"Mounted at {mount_point}", {"mount_point": mount_point, "volume_id": volume["id"]}
+            unmounted = unmount_device(device)
+            if action == "eject":
+                power_off_device(device)
+                return "USB device safely ejected", {"unmounted": unmounted}
+            return "USB volumes unmounted", {"unmounted": unmounted}
+
     async def _send_esp_command(
         self, 
         resource: Resource, 

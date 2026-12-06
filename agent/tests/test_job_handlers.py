@@ -1,4 +1,5 @@
 import sqlite3
+import subprocess
 import tarfile
 from pathlib import Path
 
@@ -113,3 +114,75 @@ def test_usb_write_test_verifies_and_removes_temporary_file(tmp_path, monkeypatc
     assert result["bytes_tested"] == 1024 * 1024
     assert result["temporary_file_removed"] is True
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.fixture
+def usb_partitions(monkeypatch):
+    from jobs import handlers
+
+    first = {"id": "sdz1", "path": "/dev/sdz1", "type": "part", "filesystem": "vfat",
+             "fingerprint": "first", "major_minor": "65:145", "part_uuid": "part-one"}
+    second = {"id": "sdz2", "path": "/dev/sdz2", "type": "part", "filesystem": "exfat",
+              "fingerprint": "second", "major_minor": "65:146", "part_uuid": "part-two"}
+    disk = {"device_path": "/dev/sdz", "partitions": [first, second]}
+    monkeypatch.setattr(handlers, "get_safe_usb_device", lambda *_args: disk)
+    commands = []
+
+    def run(command, **kwargs):
+        commands.append(command)
+        if command[0] == "mkfs.exfat":
+            second.update(filesystem="exfat", label="DATA")
+        if command[0] == "exfatlabel":
+            second["label"] = command[-1]
+        output = ""
+        if command[0] == "blkid":
+            value = second["filesystem"] if command[3] == "TYPE" else second["label"]
+            output = value + "\n"
+        return subprocess.CompletedProcess(command, 0, output, "")
+
+    monkeypatch.setattr(handlers.subprocess, "run", run)
+    monkeypatch.setattr(handlers, "discover_block_devices", lambda: [disk])
+    return disk, commands
+
+
+@pytest.mark.asyncio
+async def test_usb_partition_format_only_targets_the_selected_partition(usb_partitions):
+    from jobs.handlers import UsbPartitionJobHandler
+
+    disk, commands = usb_partitions
+    job = Job(id="format-volume", name="Partition format", type="usb_partition_format", config={
+        "device_id": "usb-demo", "device_path": disk["device_path"], "fingerprint": "disk",
+        "volume_id": "sdz2", "volume_fingerprint": "second", "confirmation": "ERASE usb-demo/sdz2",
+        "filesystem": "exfat", "label": "DATA",
+    })
+    handler = UsbPartitionJobHandler()
+    result = await handler.execute(job)
+    assert (await handler.verify(job, result))["passed"]
+    assert [command[0] for command in commands] == ["wipefs", "mkfs.exfat", "udevadm", "blkid", "blkid"]
+    assert all("/dev/sdz" not in command and "/dev/sdz1" not in command for command in commands)
+
+
+@pytest.mark.asyncio
+async def test_usb_partition_label_never_formats_and_rejects_busy_or_replaced_target(usb_partitions):
+    from jobs.handlers import UsbPartitionJobHandler
+    from storage import StorageSafetyError
+
+    disk, commands = usb_partitions
+    volume = disk["partitions"][1]
+    job = Job(id="label-volume", name="Partition label", type="usb_partition_label", config={
+        "device_id": "usb-demo", "device_path": disk["device_path"], "fingerprint": "disk",
+        "volume_id": "sdz2", "volume_fingerprint": "second", "label": "NEW DATA",
+    })
+    handler = UsbPartitionJobHandler()
+    for state in ({"mounted": True}, {"has_children": True}, {"fingerprint": "replaced"}):
+        original = volume.copy()
+        volume.update(state)
+        with pytest.raises(StorageSafetyError):
+            await handler.execute(job)
+        volume.clear()
+        volume.update(original)
+    assert commands == []
+    result = await handler.execute(job)
+    assert (await handler.verify(job, result))["passed"]
+    assert commands[0] == ["exfatlabel", "/dev/sdz2", "NEW DATA"]
+    assert [command[0] for command in commands] == ["exfatlabel", "udevadm", "blkid", "blkid"]

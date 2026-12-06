@@ -5,6 +5,8 @@ import { useTheme, getThemeColors } from '../contexts/ThemeContext';
 import { api } from '../services/api';
 import { useAuth } from '../hooks/useAuth';
 
+const partitionLabelLength = { vfat: 11, exfat: 15, ext4: 16 };
+
 const formatBytes = (value) => {
   const bytes = Number(value);
   if (!Number.isFinite(bytes) || bytes < 0) return 'Unknown';
@@ -27,6 +29,14 @@ export function DevicesPage({ onOpenFiles }) {
   const [usbNotice, setUsbNotice] = useState(null);
   const [formatTarget, setFormatTarget] = useState(null);
   const [formatForm, setFormatForm] = useState({ filesystem: 'exfat', label: 'PI-USB', confirmation: '' });
+  const partition = formatTarget?.volume;
+  const isLabelEdit = formatTarget?.action === 'partition-label';
+  const eraseConfirmation = formatTarget && `ERASE ${formatTarget.device.id}${partition ? `/${partition.id}` : ''}`;
+  const labelLimit = partition
+    ? partitionLabelLength[isLabelEdit ? partition.filesystem : formatForm.filesystem === 'fat32' ? 'vfat' : formatForm.filesystem]
+    : 16;
+  const labelValid = !partition || (formatForm.label.trim().length <= labelLimit &&
+    /^[A-Za-z0-9][A-Za-z0-9 _.-]*$/.test(formatForm.label.trim()));
   const hasLoadedDevicesRef = useRef(false);
   const devicesHashRef = useRef('');
   const gpioHashRef = useRef('');
@@ -88,7 +98,7 @@ export function DevicesPage({ onOpenFiles }) {
   const loadDevices = useCallback(async () => {
     if (hasLoadedDevicesRef.current) setRefreshing(true);
     try {
-      const response = await api.get('/devices');
+      const response = await api.get('/devices', { cache: false });
       const nextDevices = dedupeDevices(response.data || []);
       const nextHash = JSON.stringify(nextDevices);
       if (nextHash !== devicesHashRef.current) {
@@ -164,10 +174,10 @@ export function DevicesPage({ onOpenFiles }) {
       const response = await api.post(`/devices/usb/${device.id}/${action}`, { ...body, expected_fingerprint: device.storage?.fingerprint });
       const job = response.data;
       setUsbNotice({
-        type: 'success',
-        message: job?.id
-          ? `${action === 'write-test' ? 'Write test' : 'Format'} job ${job.id} queued. Track it on Jobs.`
-          : response.data?.message || `USB ${action} completed.`,
+        type: job?.error ? 'error' : 'success',
+        message: job?.error || (job?.id
+          ? `Job ${job.id} queued. Track progress in Jobs.`
+          : response.data?.message || `USB ${action} completed.`),
       });
       setFormatTarget(null);
       setFormatForm({ filesystem: 'exfat', label: 'PI-USB', confirmation: '' });
@@ -182,9 +192,14 @@ export function DevicesPage({ onOpenFiles }) {
     }
   };
 
-  const openFormatDialog = (device) => {
-    setFormatTarget(device);
-    setFormatForm({ filesystem: 'exfat', label: 'PI-USB', confirmation: '' });
+  const openFormatDialog = (device, volume, action = 'format') => {
+    setUsbNotice(null);
+    setFormatTarget({ device, volume, action });
+    setFormatForm({
+      filesystem: 'exfat',
+      label: action === 'partition-label' ? volume.label || '' : 'PI-USB',
+      confirmation: '',
+    });
   };
 
   const typeIcons = {
@@ -404,6 +419,11 @@ export function DevicesPage({ onOpenFiles }) {
                         )}
                         {(storage.partitions || []).map((volume) => {
                           const locked = volume.filesystem?.startsWith('crypto_');
+                          const canEdit = isAdmin && storage.transport === 'usb' && storage.removable &&
+                            !storage.system && !storage.read_only && !volume.read_only &&
+                            volume.type === 'part' && volume.fingerprint &&
+                            !['0x5', '0xf', '0x85'].includes(volume.part_type?.toLowerCase());
+                          const editingDisabled = Boolean(usbBusy || volume.mounted || volume.has_children);
                           const hasUsage = volume.mounted && volume.used_bytes != null && volume.available_bytes != null;
                           const used = Number(volume.used_bytes || 0);
                           const size = Number(volume.size_bytes || 0);
@@ -452,6 +472,31 @@ export function DevicesPage({ onOpenFiles }) {
                                   Mount
                                 </button>
                               )}
+                              <details className="mt-3 text-xs">
+                                <summary className="cursor-pointer text-gray-500">Partition details</summary>
+                                <dl className="mt-2 grid grid-cols-[auto,minmax(0,1fr)] gap-x-3 gap-y-1 break-all">
+                                  <dt>Device</dt><dd>{volume.path || volume.id}</dd>
+                                  <dt>Filesystem UUID</dt><dd>{volume.uuid || 'Unavailable'}</dd>
+                                  <dt>Partition UUID</dt><dd>{volume.part_uuid || 'Unavailable'}</dd>
+                                  <dt>Access</dt><dd>{storage.read_only || volume.read_only ? 'Read-only' : 'Read / write'}</dd>
+                                </dl>
+                                {canEdit && (
+                                  <div className="mt-3 space-y-2">
+                                    {(volume.mounted || volume.has_children) &&
+                                      <p className="text-gray-500">Unmount this partition and close any mapped volumes to edit it.</p>}
+                                    <div className="flex flex-wrap gap-2">
+                                      {Object.hasOwn(partitionLabelLength, volume.filesystem) && (
+                                        <button type="button" className="control-button" disabled={editingDisabled}
+                                          aria-label={`Change label of ${volume.id}`}
+                                          onClick={() => openFormatDialog(device, volume, 'partition-label')}>Change label</button>
+                                      )}
+                                      <button type="button" className="control-button is-danger" disabled={editingDisabled}
+                                        aria-label={`Format partition ${volume.id}`}
+                                        onClick={() => openFormatDialog(device, volume, 'partition-format')}>Format partition</button>
+                                    </div>
+                                  </div>
+                                )}
+                              </details>
                             </div>
                           );
                         })}
@@ -471,7 +516,7 @@ export function DevicesPage({ onOpenFiles }) {
                           )}
                           {isAdmin && !storage.read_only && (
                             <button type="button" disabled={Boolean(usbBusy)} onClick={() => openFormatDialog(device)} className="px-3 py-2 rounded-lg text-xs border border-red-500/30 text-red-500 hover:bg-red-500/10 disabled:opacity-50 flex items-center justify-center gap-1.5">
-                              <Eraser size={13} /> Format
+                              <Eraser size={13} /> Format disk
                             </button>
                           )}
                           {allowed.has('eject') && (
@@ -666,25 +711,37 @@ export function DevicesPage({ onOpenFiles }) {
               exit={{ opacity: 0, y: 12, scale: 0.98 }}
               onSubmit={(event) => {
                 event.preventDefault();
-                runUsbAction(formatTarget, 'format', formatForm);
+                const { device, volume, action } = formatTarget;
+                runUsbAction(device, action, {
+                  ...formatForm,
+                  ...(volume && { volume_id: volume.id, volume_fingerprint: volume.fingerprint }),
+                });
               }}
               className={`w-full max-w-lg rounded-3xl border p-7 shadow-2xl ${isDarkMode ? 'bg-[#111018] border-white/10' : 'bg-white border-gray-200'}`}
             >
               <div className="flex items-start justify-between gap-4">
                 <div>
-                  <div className="text-xs font-bold uppercase tracking-[0.2em] text-red-500">Destructive operation</div>
-                  <h2 className={`mt-2 text-2xl font-bold ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>Format USB disk</h2>
-                  <p className="mt-2 text-sm text-gray-500">
-                    Every partition and file on {formatTarget.name} ({formatBytes(formatTarget.storage?.size_bytes)}) will be erased.
-                  </p>
+                  <h2 className={`text-2xl font-bold ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>
+                    {isLabelEdit ? 'Change partition label' : partition ? 'Format partition' : 'Format USB disk'}
+                  </h2>
+                  {partition ? (
+                    <p className="mt-2 text-sm text-gray-500">
+                      {partition.path} · {formatTarget.device.name} · {formatBytes(partition.size_bytes)}
+                      {!isLabelEdit && <span className="block text-red-500">All files on this partition will be erased.</span>}
+                    </p>
+                  ) : (
+                    <p className="mt-2 text-sm text-red-500">
+                      Every partition and file on {formatTarget.device.name} ({formatBytes(formatTarget.device.storage?.size_bytes)}) will be erased.
+                    </p>
+                  )}
                 </div>
                 <button type="button" onClick={() => setFormatTarget(null)} className="p-2 rounded-lg text-gray-500 hover:bg-gray-500/10">
                   <X size={19} />
                 </button>
               </div>
 
-              <div className="mt-6 grid grid-cols-2 gap-4">
-                <label className="text-xs font-semibold text-gray-500">
+              <div className={`mt-6 grid gap-4 ${isLabelEdit ? 'grid-cols-1' : 'sm:grid-cols-2'}`}>
+                {!isLabelEdit && <label className="text-xs font-semibold text-gray-500">
                   Filesystem
                   <select
                     value={formatForm.filesystem}
@@ -695,27 +752,32 @@ export function DevicesPage({ onOpenFiles }) {
                     <option value="fat32">FAT32</option>
                     <option value="ext4">ext4</option>
                   </select>
-                </label>
+                </label>}
                 <label className="text-xs font-semibold text-gray-500">
                   Label
                   <input
                     value={formatForm.label}
-                    maxLength={16}
+                    maxLength={labelLimit}
+                    required={Boolean(partition)}
                     onChange={(event) => setFormatForm((current) => ({ ...current, label: event.target.value }))}
                     className={`mt-2 w-full rounded-xl border px-3 py-2.5 ${isDarkMode ? 'bg-white/5 border-white/10 text-white' : 'bg-white border-gray-200 text-gray-900'}`}
                   />
                 </label>
               </div>
 
-              <label className="mt-5 block text-xs font-semibold text-gray-500">
-                Type <strong className={isDarkMode ? 'text-gray-200' : 'text-gray-800'}>ERASE {formatTarget.id}</strong> to continue
-                <input
-                  value={formatForm.confirmation}
-                  autoComplete="off"
-                  onChange={(event) => setFormatForm((current) => ({ ...current, confirmation: event.target.value }))}
-                  className={`mt-2 w-full rounded-xl border px-3 py-2.5 font-mono ${isDarkMode ? 'bg-white/5 border-white/10 text-white' : 'bg-white border-gray-200 text-gray-900'}`}
-                />
-              </label>
+              {!isLabelEdit && (
+                <label className="mt-5 block text-xs font-semibold text-gray-500">
+                  Type <strong className={isDarkMode ? 'text-gray-200' : 'text-gray-800'}>{eraseConfirmation}</strong> to continue
+                  <input
+                    value={formatForm.confirmation}
+                    autoComplete="off"
+                    onChange={(event) => setFormatForm((current) => ({ ...current, confirmation: event.target.value }))}
+                    className={`mt-2 w-full rounded-xl border px-3 py-2.5 font-mono ${isDarkMode ? 'bg-white/5 border-white/10 text-white' : 'bg-white border-gray-200 text-gray-900'}`}
+                  />
+                </label>
+              )}
+              {partition && !labelValid && <p className="mt-2 text-xs text-gray-500">Use 1–{labelLimit} letters (A–Z), digits, spaces, dots, dashes or underscores, starting with a letter or digit.</p>}
+              {usbNotice?.type === 'error' && <p role="alert" className="mt-2 text-sm text-red-500">{usbNotice.message}</p>}
 
               <div className="mt-7 flex justify-end gap-3">
                 <button type="button" onClick={() => setFormatTarget(null)} className={`px-4 py-2.5 rounded-xl border ${isDarkMode ? 'border-white/10 text-gray-300' : 'border-gray-200 text-gray-700'}`}>
@@ -723,10 +785,10 @@ export function DevicesPage({ onOpenFiles }) {
                 </button>
                 <button
                   type="submit"
-                  disabled={usbBusy || formatForm.confirmation !== `ERASE ${formatTarget.id}`}
+                  disabled={Boolean(usbBusy) || !labelValid || (!isLabelEdit && formatForm.confirmation !== eraseConfirmation)}
                   className="px-4 py-2.5 rounded-xl bg-red-600 text-white font-bold disabled:opacity-40"
                 >
-                  {usbBusy ? 'Queuing...' : 'Erase and format'}
+                  {usbBusy ? 'Queuing...' : isLabelEdit ? 'Save label' : 'Erase and format'}
                 </button>
               </div>
             </motion.form>

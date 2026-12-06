@@ -158,3 +158,24 @@ describe('active screen smoke matrix', () => {
     });
   });
 });
+
+it('queues only the partition selected in Devices after its exact confirmation', async () => {
+  api.get.mockResolvedValue({ data: [{
+    id: 'usb-1', name: 'DataTraveler', type: 'storage', state: 'connected',
+    storage: { transport: 'usb', removable: true, fingerprint: 'disk-signature', device_path: '/dev/sda',
+      partitions: [{ id: 'sda2', path: '/dev/sda2', type: 'part', fingerprint: 'partition-signature',
+        filesystem: 'exfat', size_bytes: 32000000, part_uuid: 'part-id' }],
+    },
+  }] });
+  api.post.mockResolvedValue({ data: { id: 'job-one' } });
+  render(<DevicesPage />);
+  fireEvent.click(await screen.findByText('Partition details'));
+  expect(screen.getByText('part-id')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Format partition sda2' }));
+  expect(screen.getByRole('heading', { name: 'Format partition' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Erase and format' })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText(/ERASE usb-1\/sda2/), { target: { value: 'ERASE usb-1/sda2' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Erase and format' }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith('/devices/usb/usb-1/partition-format',
+    expect.objectContaining({ volume_id: 'sda2', volume_fingerprint: 'partition-signature', expected_fingerprint: 'disk-signature' })));
+});

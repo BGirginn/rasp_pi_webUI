@@ -67,6 +67,18 @@ class UsbFormatRequest(UsbSelection):
     confirmation: str
 
 
+class UsbPartitionSelection(BaseModel):
+    expected_fingerprint: str = Field(min_length=1)
+    volume_id: str = Field(min_length=1)
+    volume_fingerprint: str = Field(min_length=1)
+    label: str = Field(min_length=1, max_length=16)
+
+
+class UsbPartitionFormatRequest(UsbPartitionSelection):
+    filesystem: str
+    confirmation: str
+
+
 class UsbWriteTestRequest(UsbSelection):
     volume_id: Optional[str] = None
     size_mb: int = Field(default=64, ge=1, le=1024)
@@ -429,6 +441,36 @@ async def format_usb(
     return await create_job(job, user)
 
 
+@router.post("/usb/{device_id}/partition-format", status_code=status.HTTP_202_ACCEPTED)
+async def format_usb_partition(
+    device_id: str,
+    request: UsbPartitionFormatRequest,
+    user: dict = Depends(require_role("admin")),
+):
+    from .jobs import JobCreate, create_job
+
+    return await create_job(JobCreate(
+        name=f"Format partition {request.volume_id}",
+        type="usb_partition_format",
+        config={**request.model_dump(), "device_id": device_id},
+    ), user)
+
+
+@router.post("/usb/{device_id}/partition-label", status_code=status.HTTP_202_ACCEPTED)
+async def label_usb_partition(
+    device_id: str,
+    request: UsbPartitionSelection,
+    user: dict = Depends(require_role("admin")),
+):
+    from .jobs import JobCreate, create_job
+
+    return await create_job(JobCreate(
+        name=f"Label partition {request.volume_id}",
+        type="usb_partition_label",
+        config={**request.model_dump(), "device_id": device_id},
+    ), user)
+
+
 @router.post(
     "/usb/{device_id}/write-test",
     status_code=status.HTTP_202_ACCEPTED,
@@ -471,7 +513,7 @@ async def prepare_usb_job_config(job_type: str, config: Dict) -> Dict:
     sanitized = {
         key: value
         for key, value in config.items()
-        if key not in {"device_path", "fingerprint"}
+        if key not in {"device_path", "fingerprint", "volume_path"}
     }
     sanitized.update(
         {
@@ -486,6 +528,27 @@ async def prepare_usb_job_config(job_type: str, config: Dict) -> Dict:
             raise HTTPException(status_code=400, detail="Unsupported USB filesystem")
         if sanitized.get("confirmation") != f"ERASE {device_id}":
             raise HTTPException(status_code=400, detail=f"Type exactly: ERASE {device_id}")
+    if job_type in {"usb_partition_format", "usb_partition_label"}:
+        sanitized.pop("timeout", None)
+        if not config.get("expected_fingerprint"):
+            raise HTTPException(409, "Refresh Devices and select the USB disk again")
+        volume_id = config.get("volume_id")
+        volume = next((item for item in storage.get("partitions", []) if item["id"] == volume_id), None)
+        if not volume or not volume.get("fingerprint") or volume["fingerprint"] != config.get("volume_fingerprint"):
+            raise HTTPException(409, "Selected partition changed. Refresh Devices.")
+        if (storage.get("read_only") or volume.get("read_only") or volume.get("type") != "part"
+                or str(volume.get("part_type") or "").lower() in {"0x5", "0xf", "0x85"}):
+            raise HTTPException(400, "Select a writable physical partition")
+        if volume.get("mounted") or volume.get("mount_points") or volume.get("has_children"):
+            raise HTTPException(409, "Unmount the partition and close any mapped volumes first")
+        if job_type == "usb_partition_format":
+            if config.get("filesystem") not in {"exfat", "fat32", "ext4"}:
+                raise HTTPException(400, "Unsupported USB filesystem")
+            confirmation = f"ERASE {device_id}/{volume_id}"
+            if config.get("confirmation") != confirmation:
+                raise HTTPException(400, f"Type exactly: {confirmation}")
+        elif volume.get("filesystem") not in {"vfat", "exfat", "ext4"}:
+            raise HTTPException(400, "Label editing is unavailable for this filesystem")
     return sanitized
 
 

@@ -8,18 +8,33 @@ import os
 import re
 import shutil
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
+from threading import Lock
 from typing import Any, Dict, Iterable, List, Optional
 
 
 LSBLK_COLUMNS = (
     "NAME,KNAME,PATH,TYPE,SIZE,MODEL,VENDOR,SERIAL,TRAN,RM,RO,HOTPLUG,"
-    "FSTYPE,FSVER,LABEL,UUID,MOUNTPOINTS,FSAVAIL,FSUSED,FSUSE%,PKNAME,MAJ:MIN"
+    "FSTYPE,FSVER,LABEL,UUID,MOUNTPOINTS,FSAVAIL,FSUSED,FSUSE%,PKNAME,MAJ:MIN,PARTUUID,PARTTYPE"
 )
+
+
+_storage_mutation_lock = Lock()
 
 
 class StorageSafetyError(ValueError):
     """Raised when a block-device operation is not safe."""
+
+
+@contextmanager
+def storage_operation():
+    if not _storage_mutation_lock.acquire(blocking=False):
+        raise StorageSafetyError("Another storage operation is in progress")
+    try:
+        yield
+    finally:
+        _storage_mutation_lock.release()
 
 
 def _run(command: List[str], timeout: int = 30) -> subprocess.CompletedProcess:
@@ -61,13 +76,18 @@ def _fingerprint(node: Dict[str, Any]) -> str:
 
 def _volume(node: Dict[str, Any]) -> Dict[str, Any]:
     mounts = _mount_points(node)
+    identity = "|".join(str(node.get(key) or "") for key in ("path", "maj:min", "size", "partuuid", "uuid", "fstype", "label"))
     return {
+        "fingerprint": hashlib.sha256(identity.encode()).hexdigest()[:24],
         "id": str(node.get("kname") or node.get("name") or ""),
         "name": str(node.get("name") or ""),
         "path": str(node.get("path") or ""),
         "type": str(node.get("type") or ""),
         "size_bytes": _as_int(node.get("size")),
         "major_minor": node.get("maj:min"),
+        "part_uuid": node.get("partuuid"),
+        "part_type": node.get("parttype"),
+        "has_children": bool(node.get("children")),
         "filesystem": node.get("fstype"),
         "filesystem_version": node.get("fsver"),
         "label": node.get("label"),
@@ -192,6 +212,15 @@ def resolve_volume(device: Dict[str, Any], volume_id: Optional[str]) -> Dict[str
     if not str(volume.get("path") or "").startswith(device["device_path"]):
         raise StorageSafetyError("Volume does not belong to the selected USB disk")
     return volume
+
+
+def ensure_editable_partition(volume: Dict[str, Any]) -> None:
+    if volume.get("type") != "part" or volume.get("read_only"):
+        raise StorageSafetyError("Select a writable physical partition")
+    if volume.get("mounted") or volume.get("mount_points") or volume.get("has_children"):
+        raise StorageSafetyError("Unmount the partition and close any mapped volumes first")
+    if str(volume.get("part_type") or "").lower() in {"0x5", "0xf", "0x85"}:
+        raise StorageSafetyError("An extended partition container cannot be formatted")
 
 
 def unmount_device(device: Dict[str, Any]) -> List[str]:

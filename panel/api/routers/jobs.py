@@ -225,6 +225,16 @@ JOB_TYPES = {
             "confirmation": {"type": "string", "required": True},
         },
     },
+    "usb_partition_format": {
+        "name": "Format USB partition",
+        "description": "Format a single unmounted partition using Devices",
+        "devices_only": True,
+    },
+    "usb_partition_label": {
+        "name": "Label USB partition",
+        "description": "Change a volume label using Devices",
+        "devices_only": True,
+    },
     "usb_write_test": {
         "name": "USB Write Test",
         "description": "Verify removable storage with a temporary checksum file",
@@ -240,7 +250,7 @@ JOB_TYPES = {
 @router.get("/types")
 async def list_job_types(user: dict = Depends(get_current_user)):
     """List available job types and their configuration schemas."""
-    return JOB_TYPES
+    return {name: spec for name, spec in JOB_TYPES.items() if not spec.get("devices_only")}
 
 
 @router.get("", response_model=List[JobResponse])
@@ -435,12 +445,12 @@ async def create_job(
     """Create and queue a new job."""
     if job.type not in JOB_TYPES:
         raise HTTPException(status_code=400, detail=f"Unknown job type: {job.type}")
-    if job.type in {"restore", "update", "usb_format"} and user["role"] != "admin":
+    if job.type in {"restore", "update", "usb_format", "usb_partition_format", "usb_partition_label"} and user["role"] != "admin":
         raise HTTPException(status_code=403, detail=f"Only admins can run {job.type} jobs")
     if job.type == "cleanup" and not (job.config or {}).get("dry_run", True) and user["role"] != "admin":
         raise HTTPException(status_code=403, detail="Only admins can apply cleanup jobs")
     
-    if job.type in {"usb_format", "usb_write_test"}:
+    if job.type in {"usb_format", "usb_write_test", "usb_partition_format", "usb_partition_label"}:
         from .devices import prepare_usb_job_config
         job.config = await prepare_usb_job_config(job.type, dict(job.config or {}))
 
