@@ -100,6 +100,24 @@ describe('daily operations workspace', () => {
         expect(screen.getByLabelText('This Pi locations')).toBeInTheDocument();
     });
 
+    it('groups disks and folders on This Pi and shows file tools only inside a folder', async () => {
+        const path = '/srv/demo';
+        api.get.mockImplementation(async (route) => route === '/files/roots' ? { data: {
+            roots: [path],
+            locations: [{ path, label: 'Demo', kind: 'folder' }],
+            disks: [{ name: 'mmcblk0', device_path: '/dev/mmcblk0', system: true, size_bytes: 64e9,
+                partitions: [{ id: 'root', path: '/dev/mmcblk0p2', label: 'rootfs', mounted: true }] }],
+        } } : { data: [file] });
+        render(<FilesPage />);
+        expect(await screen.findByRole('region', { name: 'Drives' })).toHaveTextContent('System disk');
+        expect(screen.getByRole('region', { name: 'Folders' })).toHaveTextContent('Demo');
+        expect(screen.queryByLabelText('Search files')).not.toBeInTheDocument();
+        expect(screen.queryByText('Empty directory')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: /Demo/ }));
+        expect(await screen.findByRole('button', { name: 'Inspect notes.txt' })).toBeInTheDocument();
+        expect(screen.getByLabelText('Search files')).toBeInTheDocument();
+    });
+
     it('shows setup when there are no allowed roots and never requests the filesystem root', async () => {
         api.get.mockResolvedValue({ data: { roots: [] } });
         render(<FilesPage />);

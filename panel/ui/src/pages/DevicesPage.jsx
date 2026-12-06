@@ -326,7 +326,7 @@ export function DevicesPage({ onOpenFiles }) {
           ))}
         </div>
       ) : filteredDevices.length > 0 ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,19rem),1fr))] gap-6">
           <AnimatePresence mode="popLayout">
             {filteredDevices.map((device, index) => {
               const Icon = typeIcons[device.type] || Cpu;
@@ -343,23 +343,23 @@ export function DevicesPage({ onOpenFiles }) {
                   animate={{ opacity: 1, scale: 1 }}
                   exit={{ opacity: 0, scale: 0.9 }}
                   transition={{ duration: 0.2, delay: index * 0.05 }}
-                  className={`${isDarkMode ? 'bg-black/40 border-white/10' : 'bg-white border-gray-200'} backdrop-blur-xl rounded-2xl p-6 border ${style.border} transition-all group`}
+                  className={`${isDarkMode ? 'bg-black/40 border-white/10' : 'bg-white border-gray-200'} min-w-0 backdrop-blur-xl rounded-2xl p-4 sm:p-5 border ${style.border} transition-all group`}
                 >
-                  <div className="flex items-start justify-between mb-4">
-                    <div className="flex items-center gap-4">
-                      <div className={`w-12 h-12 rounded-xl bg-gradient-to-br ${style.icon} flex items-center justify-center shadow-lg`}>
+                  <div className="flex items-start justify-between gap-3 mb-4">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div className={`shrink-0 w-12 h-12 rounded-xl bg-gradient-to-br ${style.icon} flex items-center justify-center shadow-lg`}>
                         <Icon size={24} className="text-white" />
                       </div>
-                      <div>
-                        <h3 className={`text-lg font-semibold ${isDarkMode ? 'text-white' : 'text-gray-900 group-hover:text-purple-600 transition-colors'}`}>
+                      <div className="min-w-0">
+                        <h3 className={`break-words text-lg leading-tight font-semibold ${isDarkMode ? 'text-white' : 'text-gray-900 group-hover:text-purple-600 transition-colors'}`}>
                           {device.name}
                         </h3>
-                        <p className={`text-xs font-mono ${isDarkMode ? 'text-gray-500' : 'text-gray-500'}`}>
+                        <p className={`break-all text-xs font-mono ${isDarkMode ? 'text-gray-500' : 'text-gray-500'}`}>
                           {device.type.toUpperCase()} • {device.id}
                         </p>
                       </div>
                     </div>
-                    <span className={`px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider ${getStateStyles(device.state)}`}>
+                    <span className={`shrink-0 px-2 py-1 rounded-full text-[10px] font-bold uppercase tracking-wide ${getStateStyles(device.state)}`}>
                       {device.state}
                     </span>
                   </div>
@@ -380,7 +380,7 @@ export function DevicesPage({ onOpenFiles }) {
 
                   {storage && (
                     <div className={`p-4 rounded-xl mb-5 border ${isDarkMode ? 'bg-white/[0.04] border-white/10' : 'bg-emerald-50/60 border-emerald-100'}`}>
-                      <div className="flex items-center justify-between gap-3 mb-4">
+                      <div className="flex flex-wrap items-start justify-between gap-2 mb-4">
                         <div>
                           <div className={`text-xl font-bold ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>
                             {formatBytes(storage.size_bytes)}
@@ -403,14 +403,16 @@ export function DevicesPage({ onOpenFiles }) {
                           <div className="text-xs text-gray-500">No partition or filesystem detected.</div>
                         )}
                         {(storage.partitions || []).map((volume) => {
+                          const locked = volume.filesystem?.startsWith('crypto_');
+                          const hasUsage = volume.mounted && volume.used_bytes != null && volume.available_bytes != null;
                           const used = Number(volume.used_bytes || 0);
                           const size = Number(volume.size_bytes || 0);
                           const percent = size > 0 ? Math.min(100, Math.round((used / size) * 100)) : 0;
                           return (
                             <div key={volume.id} className={`p-3 rounded-lg ${isDarkMode ? 'bg-black/20' : 'bg-white/80'}`}>
-                              <div className="flex items-center justify-between gap-3">
-                                <div>
-                                  <div className={`text-sm font-semibold ${isDarkMode ? 'text-gray-100' : 'text-gray-800'}`}>
+                              <div className="flex flex-wrap items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className={`break-words text-sm font-semibold ${isDarkMode ? 'text-gray-100' : 'text-gray-800'}`}>
                                     {volume.label || volume.id}
                                   </div>
                                   <div className="text-[10px] text-gray-500">
@@ -418,10 +420,10 @@ export function DevicesPage({ onOpenFiles }) {
                                   </div>
                                 </div>
                                 <span className={`text-[10px] font-bold ${volume.mounted ? 'text-emerald-500' : 'text-gray-500'}`}>
-                                  {volume.mounted ? 'MOUNTED' : 'UNMOUNTED'}
+                                  {locked ? 'ENCRYPTED' : volume.mounted ? 'MOUNTED' : 'UNMOUNTED'}
                                 </span>
                               </div>
-                              {size > 0 && volume.filesystem && (
+                              {size > 0 && hasUsage && (
                                 <div className="mt-2">
                                   <div className={`h-1.5 rounded-full overflow-hidden ${isDarkMode ? 'bg-white/10' : 'bg-gray-200'}`}>
                                     <div className="h-full rounded-full bg-emerald-500" style={{ width: `${percent}%` }} />
@@ -440,7 +442,7 @@ export function DevicesPage({ onOpenFiles }) {
                                   fingerprint: storage.fingerprint, uuid: volume.uuid,
                                 })}>Open in Files</button>
                               )}
-                              {isOperator && !volume.mounted && allowed.has('mount') && volume.filesystem && (
+                              {isOperator && !volume.mounted && allowed.has('mount') && volume.filesystem && !locked && (
                                 <button
                                   type="button"
                                   disabled={Boolean(usbBusy)}
@@ -456,7 +458,7 @@ export function DevicesPage({ onOpenFiles }) {
                       </div>
 
                       {isOperator && !storage.system && storage.removable && storage.transport === 'usb' && (
-                        <div className="grid grid-cols-2 gap-2 mt-4">
+                        <div className="flex flex-wrap gap-2 mt-4">
                           {storage.mounted && allowed.has('unmount') && (
                             <button type="button" disabled={Boolean(usbBusy)} onClick={() => runUsbAction(device, 'unmount')} className="px-3 py-2 rounded-lg text-xs border border-amber-500/30 text-amber-500 hover:bg-amber-500/10 disabled:opacity-50">
                               Unmount

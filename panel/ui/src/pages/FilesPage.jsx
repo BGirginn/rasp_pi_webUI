@@ -18,6 +18,7 @@ import {
     Upload,
     X,
 } from 'lucide-react';
+import { FileLocations } from '../components/FileLocations';
 import { api } from '../services/api';
 import { useAuth } from '../hooks/useAuth';
 import { formatBytes } from '../utils/format';
@@ -342,9 +343,7 @@ export default function FilesPage({ initialLocation }) {
         <div className="management-page" aria-label="Files workspace">
             <div className="operations-overview">
                 <div>
-                    <span className="eyebrow">FILE WORKSPACE</span>
-                    <h2>This Pi</h2>
-                    <p>Browse disks, mounted volumes and shared folders.</p>
+                    <h2>{currentPath ? currentPath.split('/').at(-1) : 'This Pi'}</h2>
                 </div>
                 <div className="toolbar-actions">
                     {isAdmin && (
@@ -517,7 +516,7 @@ export default function FilesPage({ initialLocation }) {
                                     ))}
                                 </select>
                             </label>
-                            <div className="toolbar-actions">
+                            {currentPath && <div className="toolbar-actions">
                                 <button
                                     className="control-button"
                                     disabled={!currentPath || Boolean(busy)}
@@ -542,7 +541,7 @@ export default function FilesPage({ initialLocation }) {
                                     hidden
                                     onChange={upload}
                                 />
-                            </div>
+                            </div>}
                         </div>
                         <div className="path-toolbar">
                             {[-1, 1].map(step => <button key={step} className="control-button icon-only" aria-label={step < 0 ? 'Back' : 'Forward'}
@@ -587,159 +586,146 @@ export default function FilesPage({ initialLocation }) {
                                 ))}
                             </nav>
                         </div>
-                        {!currentPath && <div className="toolbar-actions" aria-label="This Pi locations">
-                            {disks.map(disk => <article key={disk.device_path} className="workspace-panel">
-                                <strong>{disk.model || disk.name}</strong>
-                                <p>{disk.system ? 'System disk' : disk.transport || 'Disk'} · {formatBytes(disk.size_bytes)}</p>
-                                {disk.partitions?.map(volume => <div key={volume.path}>
-                                    <p>{volume.label || volume.name} · {volume.filesystem || 'Unformatted'} · {formatBytes(volume.size_bytes)}</p>
-                                    {volume.mounted
-                                        ? <small>{formatBytes(volume.available_bytes)} free{disk.read_only || volume.read_only ? ' · Read-only' : ''}</small>
-                                        : <small>Unmounted</small>}
-                                    {!disk.system && disk.transport === 'usb' && disk.removable && !disk.read_only &&
-                                        !volume.mounted && volume.filesystem && (
-                                            <button type="button" className="control-button" disabled={Boolean(busy)}
-                                                onClick={() => mountDisk(disk, volume)}>Mount</button>
-                                        )}
-                                </div>)}
-                            </article>)}
-                            {locations.map(location => <button key={location.path} className="control-button" onClick={() => loadFiles(location.path)}>
-                                {location.kind === 'volume' ? <HardDrive size={18}/> : <Folder size={18}/>}
-                                {location.label} <small>{location.path}</small></button>)}
-                        </div>}
-                        <div className="workspace-toolbar file-filters">
-                            <label className="search-field">
-                                <Search size={16} />
-                                <input
-                                    aria-label="Search files"
-                                    placeholder="Search this folder…"
-                                    value={search}
-                                    onChange={(event) => setSearch(event.target.value)}
-                                />
-                            </label>
-                            <label className="checkbox-label">
-                                <input
-                                    type="checkbox"
-                                    checked={showHidden}
-                                    onChange={(event) => setShowHidden(event.target.checked)}
-                                />
-                                Hidden files
-                            </label>
-                            <select
-                                aria-label="Sort files"
-                                value={sortBy}
-                                onChange={(event) => setSortBy(event.target.value)}
-                            >
-                                <option value="name">Name</option>
-                                <option value="modified">Last modified</option>
-                                <option value="size">Size</option>
-                            </select>
-                        </div>
-                        <div className="table-scroll">
-                            <table className="operations-table file-table">
-                                <thead>
-                                    <tr>
-                                        <th>Name</th>
-                                        <th>Size</th>
-                                        <th>Modified</th>
-                                        <th>Permissions</th>
-                                        <th />
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {visible.map((item) => (
-                                        <tr
-                                            key={item.path}
-                                            tabIndex={0}
-                                            onFocus={() => setSelected(item)}
-                                            onClick={() => {setSelected(item); setContext(null);}}
-                                            onDoubleClick={() => item.type === 'directory' ? loadFiles(item.path) : download(item)}
-                                            onContextMenu={event => {event.preventDefault(); setSelected(item); setContext(item);}}
-                                            onKeyDown={event => {
-                                                if (busy) return;
-                                                if (event.key === 'Enter') {
-                                                    event.preventDefault();
-                                                    if (item.type === 'directory') loadFiles(item.path); else download(item);
-                                                } else if (event.key === 'F2') openForm('rename', item);
-                                                else if (event.key === 'Delete') openForm('delete', item);
-                                                else if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
-                                                    event.preventDefault(); setContext(item);
-                                                } else if (event.key === 'Escape') setContext(null);
-                                                else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-                                                    event.preventDefault();
-                                                    (event.key === 'ArrowDown' ? event.currentTarget.nextElementSibling : event.currentTarget.previousElementSibling)?.focus();
-                                                }
-                                            }}
-                                            className={selected?.path === item.path ? 'is-selected' : ''}
-                                        >
-                                            <td>
-                                                <button
-                                                    className="entity-button"
-                                                    disabled={Boolean(busy)}
-                                                    onClick={() => setSelected(item)}
+                        {currentPath ? (
+                            <>
+                                <div className="workspace-toolbar file-filters">
+                                    <label className="search-field">
+                                        <Search size={16} />
+                                        <input
+                                            aria-label="Search files"
+                                            placeholder="Search this folder…"
+                                            value={search}
+                                            onChange={(event) => setSearch(event.target.value)}
+                                        />
+                                    </label>
+                                    <label className="checkbox-label">
+                                        <input
+                                            type="checkbox"
+                                            checked={showHidden}
+                                            onChange={(event) => setShowHidden(event.target.checked)}
+                                        />
+                                        Hidden files
+                                    </label>
+                                    <select
+                                        aria-label="Sort files"
+                                        value={sortBy}
+                                        onChange={(event) => setSortBy(event.target.value)}
+                                    >
+                                        <option value="name">Name</option>
+                                        <option value="modified">Last modified</option>
+                                        <option value="size">Size</option>
+                                    </select>
+                                </div>
+                                <div className="table-scroll">
+                                    <table className="operations-table file-table">
+                                        <thead>
+                                            <tr>
+                                                <th>Name</th>
+                                                <th>Size</th>
+                                                <th>Modified</th>
+                                                <th>Permissions</th>
+                                                <th />
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {visible.map((item) => (
+                                                <tr
+                                                    key={item.path}
+                                                    tabIndex={0}
+                                                    onFocus={() => setSelected(item)}
+                                                    onClick={() => {setSelected(item); setContext(null);}}
+                                                    onDoubleClick={() => item.type === 'directory' ? loadFiles(item.path) : download(item)}
+                                                    onContextMenu={event => {event.preventDefault(); setSelected(item); setContext(item);}}
+                                                    onKeyDown={event => {
+                                                        if (busy) return;
+                                                        if (event.key === 'Enter') {
+                                                            event.preventDefault();
+                                                            if (item.type === 'directory') loadFiles(item.path); else download(item);
+                                                        } else if (event.key === 'F2') openForm('rename', item);
+                                                        else if (event.key === 'Delete') openForm('delete', item);
+                                                        else if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+                                                            event.preventDefault(); setContext(item);
+                                                        } else if (event.key === 'Escape') setContext(null);
+                                                        else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                                                            event.preventDefault();
+                                                            (event.key === 'ArrowDown' ? event.currentTarget.nextElementSibling : event.currentTarget.previousElementSibling)?.focus();
+                                                        }
+                                                    }}
+                                                    className={selected?.path === item.path ? 'is-selected' : ''}
                                                 >
-                                                    <span
-                                                        className={`entity-icon ${item.type === 'directory' ? 'is-folder' : ''}`}
-                                                    >
-                                                        {item.type === 'directory' ? (
-                                                            <Folder size={18} />
-                                                        ) : (
-                                                            <File size={18} />
-                                                        )}
-                                                    </span>
-                                                    <strong>{item.name}</strong>
-                                                </button>
-                                            </td>
-                                            <td className="numeric-cell">
-                                                {item.type === 'directory' ? 'Folder' : formatBytes(item.size)}
-                                            </td>
-                                            <td className="muted-text">
-                                                {new Date(item.modified).toLocaleString('tr-TR', {
-                                                    dateStyle: 'short',
-                                                    timeStyle: 'short',
-                                                })}
-                                            </td>
-                                            <td>
-                                                <code>{item.permissions}</code>
-                                            </td>
-                                            <td>
-                                                <button
-                                                    className="control-button icon-only"
-                                                    disabled={Boolean(busy)}
-                                                    aria-label={`Inspect ${item.name}`}
-                                                    onClick={() => setSelected(item)}
-                                                >
-                                                    <ChevronRight size={16} />
-                                                </button>
-                                            </td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
-                        {!visible.length && (
-                            <div className="workspace-empty">
-                                <Folder size={30} />
-                                <h3>
-                                    {loading
-                                        ? 'Reading folder…'
-                                        : files.length
-                                          ? 'No matching files'
-                                          : 'Empty directory'}
-                                </h3>
-                                <p>
-                                    {loading
-                                        ? 'Waiting for the host filesystem.'
-                                        : 'Upload files or create a folder to get started.'}
-                                </p>
-                            </div>
+                                                    <td>
+                                                        <button
+                                                            className="entity-button"
+                                                            disabled={Boolean(busy)}
+                                                            onClick={() => setSelected(item)}
+                                                        >
+                                                            <span
+                                                                className={`entity-icon ${item.type === 'directory' ? 'is-folder' : ''}`}
+                                                            >
+                                                                {item.type === 'directory' ? (
+                                                                    <Folder size={18} />
+                                                                ) : (
+                                                                    <File size={18} />
+                                                                )}
+                                                            </span>
+                                                            <strong>{item.name}</strong>
+                                                        </button>
+                                                    </td>
+                                                    <td className="numeric-cell">
+                                                        {item.type === 'directory' ? 'Folder' : formatBytes(item.size)}
+                                                    </td>
+                                                    <td className="muted-text">
+                                                        {new Date(item.modified).toLocaleString('tr-TR', {
+                                                            dateStyle: 'short',
+                                                            timeStyle: 'short',
+                                                        })}
+                                                    </td>
+                                                    <td>
+                                                        <code>{item.permissions}</code>
+                                                    </td>
+                                                    <td>
+                                                        <button
+                                                            className="control-button icon-only"
+                                                            disabled={Boolean(busy)}
+                                                            aria-label={`Inspect ${item.name}`}
+                                                            onClick={() => setSelected(item)}
+                                                        >
+                                                            <ChevronRight size={16} />
+                                                        </button>
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                                {!visible.length && (
+                                    <div className="workspace-empty">
+                                        <Folder size={30} />
+                                        <h3>
+                                            {loading
+                                                ? 'Reading folder…'
+                                                : files.length
+                                                  ? 'No matching files'
+                                                  : 'Empty directory'}
+                                        </h3>
+                                        <p>
+                                            {loading
+                                                ? 'Waiting for the host filesystem.'
+                                                : 'Upload files or create a folder to get started.'}
+                                        </p>
+                                    </div>
+                                )}
+                                <footer className="table-footer">
+                                    <span>
+                                        {visible.length} of {files.length} items
+                                    </span>
+                                    <span>Managed locations</span>
+                                </footer>
+                            </>
+                        ) : (
+                            <FileLocations disks={disks} locations={locations} busy={Boolean(busy)} loading={loading}
+                                onOpen={loadFiles} onMount={mountDisk} />
                         )}
-                        <footer className="table-footer">
-                            <span>
-                                {visible.length} of {files.length} items
-                            </span>
-                            <span>Managed locations</span>
-                        </footer>
                     </section>
                     {selected && (
                         <aside className="workspace-panel inspector">
